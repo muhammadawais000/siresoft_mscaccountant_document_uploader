@@ -31,6 +31,7 @@ AMOUNT_KEYS = (
     "fees",
     "adjustments",
     "other_charges",
+    "other_credits",
 )
 DATE_KEYS = ("statement_date", "payment_due_date", "period_start", "period_end")
 

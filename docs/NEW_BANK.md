@@ -1,9 +1,15 @@
 # A statement from a new bank
 
-Credit card statements are read in two layers: the model copies each page, and code reads
-everything it can from the PDF text and checks the result (closing balance, purchases and
-payments totals, row count, totals per card). A new bank usually works without changes. When
-a check fails on a correct statement, find out what the code could not read:
+Credit card statements in PDF are read by code, not by the model, whenever every transaction
+line in the text has the usual shape: transaction date, posting date, details, amount (with or
+without a reference number first, pre-tax and tax columns, or a side box after the amount).
+That covers the statements tested so far (BMO, TD, CIBC, Scotia, Amex). The model is then
+asked at most once, for summary values the text does not label. Scans, photos and layouts
+whose rows do not have that shape go to the model, page by page, and code checks its answer.
+
+Either way the result is checked: closing balance, purchases and payments totals, row count
+and totals per card. When a check fails on a correct statement, find out what the code could
+not read:
 
 ```bash
 docker compose exec web python manage.py inspect_statement /path/to/statement.pdf

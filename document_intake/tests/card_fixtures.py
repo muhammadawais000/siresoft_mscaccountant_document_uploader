@@ -320,6 +320,49 @@ SCOTIA_PAGES = {
 }
 
 
+# ---------------------------------------------------------------------------- Amex
+# Rows on pages 2-3, then a rewards page that lists the same purchases again (single dates
+# with a year), "Other Credits" and "Other Charges -$10.00" in the summary, a 5-digit group in
+# the card number, and an Opening Date / Closing Date pair instead of a statement date.
+
+AMEX_TEXT = [
+    [
+        "XXXX XXXXX2 72009 Nov 10, 2025 Dec 09, 2025",
+        "ACCOUNT SUMMARY",
+        "Previous Balance $300.00",
+        "Less Payments $200.00",
+        "Less Other Credits $50.00",
+        "Plus Interest $2.00",
+        "Plus Purchases $100.00",
+        "Plus Fees $0.00",
+        "Plus Funds Advances $0.00",
+        "Plus Other Charges -$5.00",
+        "Equals New Balance $147.00",
+    ],
+    [
+        "Card Number XXXX XXXXX2 72009",
+        "Nov22 Nov22 Use Points for Purchases -50.00",
+        "Reference S0002532610091504770193",
+        "Nov25 Nov25 PAYMENT RECEIVED - THANK YOU -200.00",
+        "Total of Payment Activity -250.00",
+        "Nov14 Nov17 AIRLINE EXAMPLE CANADA 60.00",
+        "Nov22 Nov23 PHONE COMPANY PREAUTH CALGARY 40.00",
+        "Total of New Transactions for EXAMPLE 100.00",
+    ],
+    [
+        "Nov23 Nov23 PHONE COMPANY PREAUTH -5.00",
+        "Dec9 Dec9 INTEREST 2.00",
+        "Total of Other Account Transactions -3.00",
+    ],
+    [
+        "Membership Rewards",
+        "11/17/2025 AIRLINE EXAMPLE CANADA $60.00 75",
+        "11/23/2025 PHONE COMPANY PREAUTH CALGARY $40.00 50",
+        "Total Points Earned 125",
+    ],
+]
+
+
 def make_pdf(pages: list[list[str]]) -> bytes:
     out = io.BytesIO()
     pdf = canvas.Canvas(out, pagesize=letter)

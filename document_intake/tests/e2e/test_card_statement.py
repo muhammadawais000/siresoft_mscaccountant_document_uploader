@@ -30,6 +30,15 @@ from document_intake.tests.conftest import make_image
 from document_intake.tests.factories import DocumentFactory
 
 pytestmark = pytest.mark.django_db
+
+
+@pytest.fixture(autouse=True)
+def model_reads_the_rows(settings):
+    """These tests cover the model's road (scans, unknown layouts) and the model mistakes it
+    must survive. Rows read straight from the PDF text are tested in test_rows_from_text."""
+    settings.DOCUMENT_INTAKE = {**settings.DOCUMENT_INTAKE, "CARD_ROWS_FROM_TEXT": False}
+
+
 HTMX = {"HTTP_HX_REQUEST": "true"}
 TEXT = {"bmo": BMO_TEXT, "td": TD_TEXT, "cibc": CIBC_TEXT, "scotia": SCOTIA_TEXT}
 PAGES = {"bmo": BMO_PAGES, "td": TD_PAGES, "cibc": CIBC_PAGES, "scotia": SCOTIA_PAGES}
@@ -483,3 +492,38 @@ def test_a_wrong_second_answer_changes_nothing(auth_client, user) -> None:
     data = api(auth_client, doc)
     assert data["checks"]["closing_ok"] is False
     assert data["balance"]["printed_closing"] == "7942.00"
+
+
+def test_model_road_amex_rewards_page_and_double_row(auth_client, user) -> None:
+    """Seen with qwen2.5:7b on Amex: the rewards page was sent and its purchases read again,
+    and one row came back twice. The page is no longer sent and the copy is dropped."""
+    from document_intake.tests.card_fixtures import AMEX_TEXT, row
+
+    pages = {
+        1: page([]),
+        2: page(
+            [
+                row("Nov22", "Nov22", "Use Points for Purchases", "-50.00"),
+                row("Nov25", "Nov25", "PAYMENT RECEIVED - THANK YOU", "-200.00"),
+                row("Nov14", "Nov17", "AIRLINE EXAMPLE CANADA", "60.00"),
+                row("Nov22", "Nov23", "PHONE COMPANY PREAUTH CALGARY", "40.00"),
+                row("Nov22", "Nov23", "PHONE COMPANY PREAUTH CALGARY", "40.00"),  # twice
+            ]
+        ),
+        3: page(
+            [
+                row("Nov23", "Nov23", "PHONE COMPANY PREAUTH", "-5.00"),
+                row("Dec9", "Dec9", "INTEREST", "2.00"),
+            ]
+        ),
+    }
+    doc = DocumentFactory(
+        uploaded_by=user, content=make_pdf(AMEX_TEXT), doc_type=DocType.CREDIT_CARD_STATEMENT
+    )
+    provider = PageProvider(pages)
+    run_extraction(doc.id, provider)
+    assert provider.asked == [1, 2, 3]  # page 4 (rewards) is not sent
+    data = api(auth_client, doc)
+    assert len(data["debits"]) == 3
+    assert data["checks"]["closing_ok"] is True
+    assert any("not a transaction" in w for w in data["warnings"])

@@ -123,6 +123,7 @@ _SUMMARY_AMOUNTS = (
     "fees",
     "adjustments",
     "other_charges",
+    "other_credits",
 )
 
 
@@ -178,6 +179,8 @@ def build_report(
     ]
     corrected = sum(1 for row in data.get("transactions") or [] if row.get("sign_corrected"))
     notes: list[str] = []
+    if data.get("rows_from_text"):
+        notes.append("Transactions were read straight from the PDF text, not by the model.")
     if result.extraction_method == ExtractionMethod.VISION_OCR:
         notes.append(
             "Scan or photo: the model's numbers were checked against text read with OCR. "
@@ -277,6 +280,7 @@ _LABELS = {
     "fees": "Printed fees",
     "adjustments": "Printed adjustments",
     "other_charges": "Printed other charges",
+    "other_credits": "Printed other credits",
 }
 
 

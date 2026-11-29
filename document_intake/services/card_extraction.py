@@ -1,7 +1,9 @@
-"""Page-by-page extraction of a credit card statement.
+"""Extraction of a credit card statement.
 
-One model call per page that can hold transactions, each answer checked with Pydantic, then
-merged by code (``extraction.statement_processor``).
+PDFs whose rows can be read from the text (dates, details, amount on one line) are read by
+code alone; the model is asked only for summary values the text does not label. Otherwise
+(scans, unknown layouts) the model reads each page that holds transactions, each answer is
+checked with Pydantic, and code merges and checks them (``extraction.statement_processor``).
 """
 
 from __future__ import annotations
@@ -52,6 +54,11 @@ def extract_card_statement(
     schema = schemas.SCHEMA_FOR_TYPE[DocType.CREDIT_CARD_STATEMENT]
     pages = processor.split_pages(prepared.checking_text)
 
+    if not prepared.vision and intake_settings.CARD_ROWS_FROM_TEXT:
+        rows = processor.rows_from_text(pages)
+        if rows:
+            return _from_text(provider, prepared, pages, rows, system, schema)
+
     requests: list[tuple[int, ModelRequest]] = []
     if prepared.vision:
         count = len(prepared.images)
@@ -66,8 +73,13 @@ def extract_card_statement(
             requests.append((number, request))
     else:
         layout = processor.read_layout(pages)
+        dated = {row.page for row in layout.rows}
         for number, page in enumerate(pages, 1):
             if not processor.needs_model(page, number):
+                continue
+            # When transaction rows are recognised, only their pages (and the first, with the
+            # summary) are sent: a rewards list repeats purchases (seen on Amex, page 8).
+            if dated and number != 1 and number not in dated:
                 continue
             user = prompts.card_page_prompt(task, number, len(pages), layout.first_card[number])
             request = ModelRequest(system, prompts.text_user_prompt(user, page), schema)
@@ -100,6 +112,55 @@ def extract_card_statement(
     if by_page:
         logger.info("asked again for missed rows", extra={"pages": sorted(by_page)})
         data = processor.merge_pages(answers, pages)
+    _settle_balances(provider, prepared, data, pages, system, schema)
+    return data, model
+
+
+TEXT_MODEL_NAME = "pdf-text"
+
+
+def _from_text(
+    provider: ExtractionProvider,
+    prepared: PreparedInput,
+    pages: list[str],
+    rows: list[dict[str, Any]],
+    system: str,
+    schema: dict[str, Any],
+) -> tuple[dict[str, Any], str]:
+    """The statement from its own text. The model is asked once, for the summary, only if the
+    text does not label the previous balance, the new balance or a date to put rows in a year.
+    """
+    by_page: dict[int, list[processor.PrintedTransaction]] = {}
+    for row in rows:
+        fields = {key: value for key, value in row.items() if key != "page"}
+        by_page.setdefault(row["page"], []).append(processor.PrintedTransaction(**fields))
+    answers = [
+        (
+            page,
+            processor.PrintedPage(
+                summary=processor.PrintedSummary(), section_totals=[], transactions=items
+            ),
+        )
+        for page, items in sorted(by_page.items())
+    ]
+    data = processor.merge_pages(answers, pages)
+    model = TEXT_MODEL_NAME
+    dated = data["statement_date"] or data["statement_period_end"]
+    if data["opening_balance"] is None or data["closing_balance"] is None or not dated:
+        summary_page = next(
+            (n for n, page in enumerate(pages, 1) if processor.needs_model(page, n)), 1
+        )
+        request = ModelRequest(system, prompts.summary_prompt(pages[summary_page - 1]), schema)
+        answer, model = _ask(provider, request, summary_page)
+        # The text's own values still win in the merge; the model fills what is missing.
+        answers.append(
+            (
+                summary_page,
+                processor.PrintedPage(summary=answer.summary, section_totals=[], transactions=[]),
+            )
+        )
+        data = processor.merge_pages(answers, pages)
+    data["rows_from_text"] = True
     _settle_balances(provider, prepared, data, pages, system, schema)
     return data, model
 

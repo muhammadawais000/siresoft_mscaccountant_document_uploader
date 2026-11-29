@@ -52,6 +52,9 @@ DEFAULTS: dict[str, Any] = {
     # OCR of scans and photos (Tesseract). Its text does not go to the model: it is a second,
     # independent reading used to check the model's numbers, like a PDF's own text layer.
     # When the command is missing, OCR is skipped and the vision model's answer stands alone.
+    # Card statements: read the transactions straight from the PDF text when every row there
+    # has its dates and amount; the model is then used only for what the text does not show.
+    "CARD_ROWS_FROM_TEXT": True,
     "OCR_ENABLED": True,
     "OCR_COMMAND": "tesseract",
     "OCR_LANGUAGES": "eng",
@@ -91,11 +94,12 @@ DEFAULTS: dict[str, Any] = {
             "total charges",
         ],
         "net_purchases": ["net purchases", "purchases"],
-        "cash_advances": ["cash advances", "cash advance"],
+        "cash_advances": ["cash advances", "cash advance", "funds advances", "funds advance"],
         "interest": ["interest"],
         "fees": ["fees"],
         "adjustments": ["adjustments"],
         "other_charges": ["other charges"],
+        "other_credits": ["other credits"],
     },
     # Validation
     "AMOUNT_TOLERANCE": "0.01",

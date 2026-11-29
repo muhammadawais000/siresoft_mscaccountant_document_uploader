@@ -122,6 +122,7 @@ CARD_PAGE_SCHEMA = _obj(
                 "fees": _PRINTED,
                 "adjustments": _PRINTED,
                 "other_charges": _PRINTED,
+                "other_credits": _PRINTED,
             }
         ),
         "section_totals": {

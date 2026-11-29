@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import datetime as dt
 import re
+from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from decimal import Decimal
@@ -48,6 +49,7 @@ class PrintedSummary(_Printed):
     fees: str | None = None
     adjustments: str | None = None
     other_charges: str | None = None
+    other_credits: str | None = None
 
 
 class PrintedSection(_Printed):
@@ -98,9 +100,11 @@ _DATED_AMOUNT = re.compile(
     re.M | re.I,
 )
 # The masked number only: a holder name can start with digits too ("1234567 ONTARIO INC").
+# The masked number in groups of 2-6 (Amex: "XXXX XXXXX2 72009"); the last 4 digits are kept.
+# A holder name may follow and can start with digits ("1234567 ONTARIO INC"), so a group never
+# runs into the next word.
 _CARD_HEADER = re.compile(
-    r"^Card\s*Number\s*:?\s*(?:[\dX*]{4}[\s-]+[\dX*]{4}[\s-]+[\dX*]{4}[\s-]+|[X*\s.-]+)(\d{4})(?!\d)",
-    re.I,
+    r"^Card\s*Number\s*:?\s*((?:[\dX*]{2,6}[\s-]){1,4}[\dX*]{2,6})(?![\dX*])", re.I
 )
 _CARD_FOOTER = re.compile(
     r"^(?:SUB\s*-?\s*)?TOTAL\s*(CREDITS|DEBITS)\s*-?\s*[X*\d\-\s]*?(\d{4})\s+"
@@ -220,8 +224,8 @@ def read_layout(pages: Sequence[str]) -> TextLayout:
                 continue
             if _OTHER_HEADING.match(line.strip()):
                 payments = False
-            if header := _CARD_HEADER.match(line):
-                card, found = header[1], True
+            if (header := _CARD_HEADER.match(line)) and last4(header[1]):
+                card, found = last4(header[1]), True
             elif footer := _CARD_FOOTER.match(line):
                 key = footer[1].lower()
                 footers.setdefault(footer[2], {})[key] = abs(
@@ -367,6 +371,18 @@ def _apply_text(
         row["text_pre_tax"], row["text_tax"] = str(values[-3]), str(values[-2])
 
 
+def _is_copy(item: PrintedTransaction, kept: Sequence[Mapping[str, Any]]) -> bool:
+    """A row that matched no printed line and repeats one already taken (dates and amount)."""
+    amount = _model_amount(item)
+    return amount is not None and any(
+        row.get("text_index") is not None
+        and _model_amount(PrintedTransaction(amount=row.get("amount_raw") or row.get("amount")))
+        == amount
+        and (row.get("trans_date"), row.get("posting_date")) == (item.trans_date, item.posting_date)
+        for row in kept
+    )
+
+
 def _card_for(
     item: PrintedTransaction, page: int, layout: TextLayout, text_row: TextRow | None, default: str
 ) -> str:
@@ -374,7 +390,7 @@ def _card_for(
     if not layout.has_sections:
         return last4(item.card_last4) or default
     if text_row is not None:
-        return text_row.card_last4
+        return text_row.card_last4 or default
     on_page = [row for row in layout.rows if row.page == page]
     for candidate in on_page:
         if candidate.starts_with_dates(item):
@@ -434,7 +450,24 @@ _DATE_LABELS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("statement_date", re.compile(r"statement\s*date" + _FORMAT + _SEP + _DATE_TEXT, re.I)),
     ("payment_due_date", re.compile(r"payment\s*due\s*date" + _FORMAT + _SEP + _DATE_TEXT, re.I)),
 )
-_PERIOD = re.compile(_DATE_TEXT + r"\s*(?:to|-)\s*" + _DATE_TEXT, re.I)
+# The statement's own card or account number, next to its label.
+_ACCOUNT = re.compile(
+    r"(?:account\s*(?:number|no\.?|#)|card\s*number)\s*:?\s*"
+    # In groups, or run together when pdfplumber drops the spaces (TD: "452071XXXXXX8054").
+    r"((?:[\dX*]{2,6}[\s-]){1,4}[\dX*]{2,6}|[\dX*]{8,19})(?![\dX*])",
+    re.I,
+)
+_PERIOD = re.compile(_DATE_TEXT + r"\s*(?:to|-)?\s*" + _DATE_TEXT, re.I)
+
+
+def _plausible_period(start: str, end: str) -> bool:
+    """Two dates side by side (Amex: "Nov 10, 2025 Dec 09, 2025") are a period only if they
+    read as one: start before end, at most about two months apart."""
+    try:
+        first, last = parse_printed_date(start, None), parse_printed_date(end, None)
+    except ParseError:
+        return False
+    return first is not None and last is not None and 0 < (last - first).days <= 62
 
 
 def read_summary(pages: Sequence[str]) -> dict[str, str]:
@@ -461,9 +494,85 @@ def read_summary(pages: Sequence[str]) -> dict[str, str]:
             for key, pattern in _DATE_LABELS:
                 if key not in found and (match := pattern.search(line)):
                     found[key] = match[1]
+            account = None if "card_last4" in found else _ACCOUNT.search(line)
+            if account and (digits := last4(account[1])):
+                found["card_last4"] = digits
             if "period_start" not in found and (period := _PERIOD.search(line)):
-                found["period_start"], found["period_end"] = period[1], period[2]
+                joined = period[0][len(period[1]) : -len(period[2])].strip().lower()
+                if joined in ("to", "-") or _plausible_period(period[1], period[2]):
+                    found["period_start"], found["period_end"] = period[1], period[2]
     return found
+
+
+_DATE_TOKEN = rf"(?:{_MONTH}\s?\d{{1,2}}|\d{{1,2}}/\d{{1,2}})"
+_ROW_PARTS = re.compile(
+    rf"^(?:(?P<ref>[A-Z0-9*#]{{1,6}})\s+)?(?P<d1>{_DATE_TOKEN})\s*(?P<d2>{_DATE_TOKEN})\s+"
+    r"(?P<rest>.*)$",
+    re.I,
+)
+# Amounts that are not the row's own: a foreign amount ("16.92 USD", "AMT 504.00 USD").
+_FOREIGN_AFTER = re.compile(r"^\s*(?:USD|EUR|GBP|US\$|INR|AED|MXN|JPY|CHF|AUD|HKD|CNY)\b", re.I)
+_AMT_BEFORE = re.compile(r"\bAMT\s*$", re.I)
+_REFERENCE = re.compile(r"^(?:Reference\s*:?\s*)?([A-Z0-9]{6,})(?:\s+(\d{3,8}))?$", re.I)
+
+
+def _row_amounts(line: str, start: int) -> list[tuple[str, Decimal, int]]:
+    """(printed text, value, position) of the amounts after ``start``, foreign ones left out."""
+    found = []
+    for match in _AMOUNT_TOKEN.finditer(line, start):
+        if _FOREIGN_AFTER.match(line[match.end() :]) or _AMT_BEFORE.search(line[: match.start()]):
+            continue
+        try:
+            value = parse_printed_amount(match.group())
+        except ParseError:
+            continue
+        if value is not None:
+            found.append((match.group().strip(), value, match.start()))
+    return found
+
+
+def rows_from_text(pages: Sequence[str]) -> list[dict[str, Any]] | None:
+    """Every transaction read straight from the PDF text, or None when the text cannot be read
+    that way (no dated rows, or a row without an amount): then the model reads the pages.
+
+    Canadian card statements print each transaction as "trans date, posting date, details,
+    amount", sometimes with a reference number first (Scotia), pre-tax and tax columns (BMO)
+    or a side box after the amount (TD). The row's amount is the one at the position most
+    rows have: the last of 3 on BMO, the first on TD.
+    """
+    layout = read_layout(pages)
+    if not layout.rows:
+        return None
+    parsed = []
+    for row in layout.rows:
+        match = _ROW_PARTS.match(row.line)
+        if match is None:
+            return None
+        amounts = _row_amounts(row.line, match.start("rest"))
+        if not amounts:
+            return None
+        parsed.append((row, match, amounts))
+    usual = Counter(len(amounts) for _, _, amounts in parsed).most_common(1)[0][0]
+    transactions = []
+    for row, match, amounts in parsed:
+        text, value, _ = amounts[min(usual, len(amounts)) - 1]
+        details = re.sub(r"\s+", " ", row.line[match.start("rest") : amounts[0][2]]).strip()
+        reference = None if _ROW_PARTS.match(row.next_line) else _REFERENCE.match(row.next_line)
+        item: dict[str, Any] = {
+            "trans_date": match["d1"],
+            "posting_date": match["d2"],
+            "transaction_number": reference[1] if reference else match["ref"],
+            "auth_number": reference[2] if reference else None,
+            "description": details or None,
+            "card_last4": row.card_last4 or None,
+            "pre_tax_amount": None,
+            "tax_amount": None,
+            "amount": str(value),
+            "amount_raw": text,
+            "page": row.page,
+        }
+        transactions.append(item)
+    return transactions
 
 
 def printed_amounts(pages: Sequence[str]) -> set[Decimal]:
@@ -508,8 +617,13 @@ def merge_pages(answers: Sequence[tuple[int, PrintedPage]], pages: Sequence[str]
     # then only gets a line nobody else took: seen with qwen2.5:7b on CIBC, an empty copy of
     # the payment took the payment's line and pushed the real payment out.
     # No card headers but a single card's totals (Scotia): every row is that card.
+    # One card on the whole statement: rows printed outside its section (payments before the
+    # card header, as on CIBC and Amex) are that card too.
+    headed = {row.card_last4 for row in layout.rows if row.card_last4}
     only = next(iter(layout.footers)) if len(layout.footers) == 1 else ""
-    default_card = (only if not layout.has_sections else "") or summary["card_last4"] or ""
+    if len(headed) == 1:
+        only = next(iter(headed))
+    default_card = only or summary["card_last4"] or ""
     entries = [
         (page, seq, item)
         for page, answer in answers
@@ -524,6 +638,9 @@ def merge_pages(answers: Sequence[tuple[int, PrintedPage]], pages: Sequence[str]
             removed.append(row)
             continue
         index = _find_text_row(item, page, layout, used)
+        if index is None and layout.rows and _is_copy(item, transactions):
+            removed.append({**row, "reason": "a copy of an earlier row"})
+            continue
         if index is None and _model_amount(item) is None and layout.rows:
             # No amount and no printed line left for it: a copy of another row or a heading.
             removed.append({**row, "reason": "no amount and no printed line left"})
@@ -725,7 +842,13 @@ def credit_parts(summary: Mapping[str, Decimal | None]) -> Parts | None:
     if payments is None:
         return None
     parts = [("Payments", abs(payments))]
-    for key, label in (("cash_advances", "Cash advance"), ("adjustments", "Adjustments")):
+    if (other := summary.get("other_credits")) is not None and other != 0:
+        parts.append(("Other credits", abs(other)))
+    for key, label in (
+        ("cash_advances", "Cash advance"),
+        ("adjustments", "Adjustments"),
+        ("other_charges", "Other charges"),  # Amex: "Plus Other Charges -$10.00"
+    ):
         value = summary.get(key)
         if value is not None and value < 0:
             parts.append((label, -value))

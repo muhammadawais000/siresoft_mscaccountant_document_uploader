@@ -71,6 +71,8 @@ TASK_PROMPTS: dict[str, str] = {
         "- A line with only a phone number or city belongs to the row above it.\n"
         "- Not transactions: PREVIOUS STATEMENT BALANCE, TOTAL NEW BALANCE, NEW BALANCE, TOTAL "
         "CREDITS, TOTAL DEBITS, Sub-total, rewards lines, headers, legal text and ads.\n"
+        "- Rewards or points summaries, spend reports and interest-rate tables repeat "
+        "purchases: they are not transactions. Return each transaction once.\n"
         "- section_totals: the TOTAL CREDITS and TOTAL DEBITS lines printed per card.\n"
         "- summary: the statement summary if it is on this page, every amount with its printed "
         "sign. statement_date, period_start, period_end and payment_due_date as YYYY-MM-DD.\n"

@@ -7,6 +7,7 @@ import logging
 import re
 import subprocess
 from dataclasses import dataclass
+from typing import Any
 
 import pdfplumber
 import pypdfium2 as pdfium
@@ -57,6 +58,21 @@ def _format_tables(tables: list[list[list[str | None]]]) -> str:
     return "\n".join(rows)
 
 
+def _layout_text(page: Any) -> str:
+    """The page's text with each visual line kept together.
+
+    The plain extraction can put a row's amount far away from its date and description when
+    the PDF stores them in separate blocks (seen on Amex). Layout mode follows the page
+    geometry instead; its padding spaces are squeezed back to single spaces.
+    """
+    try:
+        text = page.extract_text(layout=True) or ""
+    except Exception:  # some malformed pages only work in plain mode
+        text = page.extract_text() or ""
+    lines = (re.sub(r"[ \t]{2,}", " ", line).strip() for line in text.splitlines())
+    return "\n".join(line for line in lines if line)
+
+
 def read_pdf_text(fp: io.BytesIO) -> PdfText:
     """Extract per-page text (and tables, as pipe-separated rows) from a PDF.
 
@@ -73,7 +89,7 @@ def read_pdf_text(fp: io.BytesIO) -> PdfText:
                 )
             pages = []
             for page in pdf.pages:
-                text = page.extract_text() or ""
+                text = _layout_text(page)
                 tables = _format_tables(page.extract_tables())
                 pages.append(f"{text}\n\n[Tables]\n{tables}" if tables else text)
     except DocumentTooLarge:
