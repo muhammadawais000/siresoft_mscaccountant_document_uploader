@@ -66,3 +66,31 @@ The review page shows "Vision model, checked with OCR". Without Tesseract instal
 (`OCR_ENABLED`, `OCR_COMMAND` in `DOCUMENT_INTAKE`) the vision model's answer stands alone and
 scans are checked by arithmetic only. Tesseract is part of the Docker image (English and
 French); set `OCR_LANGUAGES` to `eng+fra` for French documents.
+
+## Bank account statements
+
+Bank statements follow the same idea, with one more help: the running balance.
+
+- **Digital PDFs**: rows are read by code when each transaction line ends in its amounts
+  (amount and balance, or withdrawal / deposit / balance with "-" for the empty column).
+  Tested: BMO business (overdraft, every row with a balance), CIBC line of credit (negative
+  balances), a three-column layout with "-" placeholders. The model is not called, unless
+  the text labels neither the balances nor the period.
+- **Scans and other layouts**: the model copies each page (`BANK_PAGE_SCHEMA`): the amount
+  under the column it is printed in, and a balance only where one is printed.
+- **Withdrawal or deposit is decided by code**: between two printed balances the rows must
+  add up to the change (deposits raise it, withdrawals lower it; an overdraft is negative,
+  "-8,140.95" or "67475.70-"). Code finds the split that adds up, so a column the model
+  mixed up, or a "DEPOSIT" row that is really a fee, still lands on the right side. When two
+  splits add up equally (the same amount out and back in), the printed column decides and the
+  rows get a "check the column" warning.
+- A balance the model copied onto a row without one is dropped. An amount the balances do
+  not prove is looked up in the PDF text or OCR and flagged when it is not there.
+- Dates: a day's date printed once applies to the rows under it (RBC, CIBC), or to the rows
+  above it when the date is printed with the day's last balance (Scotia "0102").
+- Checks on the review page: closing balance, every printed running balance, and the
+  printed totals and counts ("Total deposits & credits (26)", "Closing totals", Scotia's page
+  footers) against the rows.
+
+Label wording lives in `DOCUMENT_INTAKE["BANK_SUMMARY_LABELS"]`, institution names in
+`BANK_NAMES`. `BANK_MODEL_BY_PAGE: False` switches back to the older single request.

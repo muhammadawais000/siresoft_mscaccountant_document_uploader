@@ -7,13 +7,15 @@ derived data, regenerated from the fields and lines, not financial records).
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 from decimal import Decimal
+from typing import Any
 
 from django.db import transaction
 from django.utils import timezone
 
 from document_intake.conf import intake_settings
-from document_intake.extraction import parsing
+from document_intake.extraction import bank_processor, parsing
 from document_intake.extraction import statement_processor as processor
 from document_intake.extraction.schemas import REVIEWER_KEYS, family
 from document_intake.models import (
@@ -114,6 +116,26 @@ def amounts_not_in_text(
     return issues
 
 
+def bank_totals(data: Mapping[str, Any], lines: Sequence[LineInput]) -> list[Issue]:
+    """Withdrawals and deposits against the totals and counts the statement prints."""
+    info = data.get("bank") or {}
+    totals = info.get("printed_totals") or {}
+    if not totals:
+        return []
+    debits = sum((line.debit or Decimal("0") for line in lines), Decimal("0"))
+    credits = sum((line.credit or Decimal("0") for line in lines), Decimal("0"))
+    problems = bank_processor.totals_problems(
+        totals,
+        debits,
+        credits,
+        sum(1 for line in lines if line.debit),
+        sum(1 for line in lines if line.credit),
+    )
+    # Totals read from a scan by the model can be misread themselves: a warning only.
+    severity = Sev.ERROR if info.get("rows_from_text") else Sev.WARNING
+    return [Issue("bank_totals_mismatch", severity, message) for message in problems]
+
+
 def _key(issue: Issue | ValidationIssue) -> IssueKey:
     return (issue.rule_code, issue.field_key or "", issue.line_no, issue.message)
 
@@ -134,6 +156,8 @@ def validate_result(result: ExtractionResult) -> list[ValidationIssue]:
         found += card_statement.report_issues(report, removed)
     if family(doc_type) == "receipt_invoice":
         found += amounts_not_in_text(result.raw_text, field_rows, fields)
+    if doc_type == DocType.BANK_STATEMENT:
+        found += bank_totals(result.structured_data, lines)
     field_status, line_status = derive_statuses(fields, lines, found, reviewer_keys=REVIEWER_KEYS)
 
     with transaction.atomic():

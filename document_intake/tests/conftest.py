@@ -13,6 +13,17 @@ from rest_framework.test import APIClient
 from document_intake.tests.factories import UserFactory
 
 
+@pytest.fixture(autouse=True)
+def _single_request_bank_statements(settings) -> None:
+    """Most tests answer every model request with one whole-statement JSON (``fakes``).
+    The page-by-page bank statement flow has its own tests (``e2e/test_bank_statement``)."""
+    settings.DOCUMENT_INTAKE = {
+        **getattr(settings, "DOCUMENT_INTAKE", {}),
+        "BANK_ROWS_FROM_TEXT": False,
+        "BANK_MODEL_BY_PAGE": False,
+    }
+
+
 @pytest.fixture
 def api_client() -> APIClient:
     return APIClient()

@@ -45,7 +45,8 @@ DEFAULTS: dict[str, Any] = {
     "TASK_RETRY_BACKOFF_SECONDS": 30,
     # Size guards. Documents beyond these fail clearly instead of being silently truncated.
     "MAX_PAGES": 20,
-    "MAX_VISION_PAGES": 4,
+    # Card and bank statements send one page per request; other documents send all at once.
+    "MAX_VISION_PAGES": 12,
     "MAX_TEXT_CHARS": 48_000,
     "RENDER_DPI": 150,
     "MAX_IMAGE_EDGE_PX": 2000,
@@ -55,6 +56,12 @@ DEFAULTS: dict[str, Any] = {
     # Card statements: read the transactions straight from the PDF text when every row there
     # has its dates and amount; the model is then used only for what the text does not show.
     "CARD_ROWS_FROM_TEXT": True,
+    # Bank statements: rows read from the PDF text when its lines have the usual shape
+    # (date, description, amount, balance); otherwise the model copies each page and code
+    # decides withdrawals and deposits from the printed balances (``bank_processor``).
+    # BANK_MODEL_BY_PAGE False keeps the older single request for the whole statement.
+    "BANK_ROWS_FROM_TEXT": True,
+    "BANK_MODEL_BY_PAGE": True,
     "OCR_ENABLED": True,
     "OCR_COMMAND": "tesseract",
     "OCR_LANGUAGES": "eng",
@@ -101,6 +108,50 @@ DEFAULTS: dict[str, Any] = {
         "other_charges": ["other charges"],
         "other_credits": ["other credits"],
     },
+    # Bank statement summary labels, read from the PDF text like the card labels above.
+    "BANK_SUMMARY_LABELS": {
+        "opening_balance": [
+            "opening balance",
+            "balance forward",
+            "balance brought forward",
+            "previous balance",
+            "beginning balance",
+            "starting balance",
+        ],
+        "closing_balance": ["closing balance", "ending balance", "new balance"],
+        "total_debits": [
+            "total cheques & debits",
+            "total withdrawals & debits",
+            "total debits",
+            "total withdrawals",
+            "total amount - debits",
+            "total amounts debited",
+            "withdrawals",
+        ],
+        "total_credits": [
+            "total deposits & credits",
+            "total credits",
+            "total deposits",
+            "total amount - credits",
+            "total amounts credited",
+            "deposits",
+        ],
+    },
+    # Institution names found in a statement's text (name shown, pattern).
+    "BANK_NAMES": [
+        ("BMO Bank of Montreal", r"\bBMO\b|Bank\s*of\s*Montreal"),
+        ("RBC Royal Bank", r"Royal\s*Bank\s*of\s*Canada|\bRBC\b"),
+        ("CIBC", r"\bCIBC\b"),
+        ("TD Canada Trust", r"TD\s*Canada\s*Trust|\bTD\s*Bank\b"),
+        ("Scotiabank", r"Scotiabank|Bank\s*of\s*Nova\s*Scotia"),
+        ("National Bank", r"National\s*Bank\s*of\s*Canada|Banque\s*Nationale"),
+        ("Desjardins", r"Desjardins"),
+        ("HSBC", r"\bHSBC\b"),
+        ("Tangerine", r"\bTangerine\b"),
+        ("ATB Financial", r"\bATB\s*Financial\b"),
+        ("Laurentian Bank", r"Laurentian\s*Bank"),
+        ("EQ Bank", r"\bEQ\s*Bank\b"),
+    ],
     # Validation
     "AMOUNT_TOLERANCE": "0.01",
     "EXPECTED_TAX_RATE": "0.13",  # Ontario HST, warning only

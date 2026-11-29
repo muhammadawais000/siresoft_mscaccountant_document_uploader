@@ -153,6 +153,40 @@ CARD_PAGE_SCHEMA = _obj(
     }
 )
 
+# One page of a bank statement, copied as printed. Withdrawal or deposit is decided by code
+# from the printed balances (``bank_processor``).
+BANK_PAGE_SCHEMA = _obj(
+    {
+        "summary": _obj(
+            {
+                "institution": _NULLABLE_STR,
+                "account_last4": _NULLABLE_STR,
+                "currency": _CURRENCY,
+                "period_start": _DATE,
+                "period_end": _DATE,
+                "opening_balance": _PRINTED,
+                "closing_balance": _PRINTED,
+                "total_debits": _PRINTED,
+                "total_credits": _PRINTED,
+                "debit_count": _COUNT,
+                "credit_count": _COUNT,
+            }
+        ),
+        "transactions": {
+            "type": "array",
+            "items": _obj(
+                {
+                    "date": _PRINTED,
+                    "description": _NULLABLE_STR,
+                    "withdrawal": _PRINTED,
+                    "deposit": _PRINTED,
+                    "balance": _PRINTED,
+                }
+            ),
+        },
+    }
+)
+
 CLASSIFICATION_SCHEMA = _obj(
     {
         "doc_type": {

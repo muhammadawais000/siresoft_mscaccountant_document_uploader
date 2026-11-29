@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from document_intake.models import DocType
 
-PROMPT_VERSION = "2026-11-26.2"
+PROMPT_VERSION = "2026-11-29.1"
 
 SYSTEM_PROMPT = """You extract data from Canadian accounting documents for a bookkeeper.
 Rules:
@@ -27,6 +27,47 @@ Rules:
 - Currency: an ISO code. Use {default_currency} only when the document is clearly
   Canadian and shows no other currency.
 - Never output full account or card numbers; only the last 4 digits."""
+
+BANK_SYSTEM_PROMPT = """You copy data from Canadian bank account statements for a bookkeeper.
+Rules:
+- Return only JSON that matches the provided schema.
+- Copy values exactly as printed. Never guess, infer, calculate or fill in a value.
+- If a value is missing, cut off, blurry or not clearly legible, return null for it.
+- Currency: an ISO code. Use {default_currency} only when the document is clearly
+  Canadian and shows no other currency.
+- Never output full account numbers; only the last 4 digits."""
+
+BANK_PAGE_TASK = (
+    "This is one page of a bank account statement. Copy what is printed on this page.\n"
+    "- transactions: every row of the account's transaction list, in printed order. Do not "
+    "add anything up.\n"
+    "- withdrawal: the row's amount if it is printed under the withdrawals, debits or cheques "
+    "column; deposit: if it is printed under the deposits or credits column. Fill only one "
+    "of them; the other is null. Copy the amount exactly as printed.\n"
+    "- balance: only if a balance is printed on that same row, exactly as printed with any "
+    'minus ("-8,140.95", "66473.65-"). Most rows have no balance: then null. Never copy a '
+    "balance from another row.\n"
+    '- date: exactly as printed on the row ("02 Jan", "Jan03", "0102", "07/02/2023"); null '
+    "if the row has no date of its own.\n"
+    "- A description over several lines is one row. Reference numbers or names on the lines "
+    "under a row belong to that row.\n"
+    "- Opening balance, balance forward and closing balance lines: one row each with only "
+    "the description and the balance.\n"
+    "- Not transactions: totals (TOTAL AMOUNT - DEBITS, Closing totals, number of items), "
+    "column headers, service charge breakdowns, cheque images, messages and notes.\n"
+    "- summary: what this page prints: institution, last 4 digits of the account, currency, "
+    "period_start and period_end as YYYY-MM-DD, opening_balance, closing_balance, "
+    "total_debits and total_credits (with their counts) as printed. null when not printed."
+)
+
+
+def bank_system_prompt(default_currency: str) -> str:
+    return BANK_SYSTEM_PROMPT.format(default_currency=default_currency)
+
+
+def bank_page_prompt(number: int, count: int) -> str:
+    return f"{BANK_PAGE_TASK}\n\nThis is page {number} of {count}."
+
 
 # Statements often list several accounts or cardholders, each with its own subtotals.
 # Small models tend to stop at the first "TOTAL" line, so say plainly that it is not the end.

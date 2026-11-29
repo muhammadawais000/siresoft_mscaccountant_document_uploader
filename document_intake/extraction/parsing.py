@@ -143,6 +143,11 @@ def parse_printed_date(value: Any, reference: date | None) -> date | None:
     return _with_year(month, int(day), int(year) if year else None, reference)
 
 
+def year_for(month: int, day: int, reference: date | None) -> date:
+    """A month and day without a year, placed in the statement's year (see below)."""
+    return _with_year(month, day, None, reference)
+
+
 def _with_year(month: int, day: int, year: int | None, reference: date | None) -> date:
     if year is None:
         if reference is None:
@@ -410,6 +415,19 @@ def _statement_line(line_no: int, item: dict[str, Any]) -> LineRow:
     # Signed amount: money in is positive, money out negative. Pure arithmetic on read values.
     if line.debit is not None or line.credit is not None:
         line.amount = (line.credit or Decimal("0")) - (line.debit or Decimal("0"))
+    # Bank statements read by ``bank_processor``: what code could not confirm.
+    if item.get("direction_unsure"):
+        line.problems.append(
+            (
+                Sev.WARNING,
+                "The printed balances do not confirm whether this is a withdrawal or a "
+                "deposit; check the column.",
+            )
+        )
+    if item.get("not_in_text"):
+        line.problems.append(
+            (Sev.WARNING, "This amount was not found in the document text; check it.")
+        )
     for severity, message in statement_line_problems(line):
         # Do not repeat "missing" when the value was present but unreadable.
         if unreadable and message in ("Date is missing.", "No debit or credit amount."):

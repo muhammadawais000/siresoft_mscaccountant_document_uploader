@@ -418,7 +418,11 @@ def _phrase(text: str) -> str:
 def _label_patterns() -> list[tuple[str, re.Pattern[str]]]:
     from document_intake.conf import intake_settings
 
-    labels: dict[str, list[str]] = intake_settings.CARD_SUMMARY_LABELS
+    return label_patterns(intake_settings.CARD_SUMMARY_LABELS)
+
+
+def label_patterns(labels: Mapping[str, list[str]]) -> list[tuple[str, re.Pattern[str]]]:
+    """(key, pattern) for each label phrase; bank statements use their own labels."""
     pairs = [(key, phrase) for key, phrases in labels.items() for phrase in phrases]
     pairs.sort(key=lambda pair: -len(pair[1]))  # longest first wins an overlap
     return [(key, re.compile(_phrase(phrase), re.I)) for key, phrase in pairs]
@@ -443,6 +447,8 @@ def _summary_on_line(
             found.append((key, amount.group().replace(" ", "")))
     return found
 
+
+summary_on_line = _summary_on_line
 
 _DATE_TEXT = r"(\d{1,2}/\d{1,2}/\d{4}|[A-Za-z]{3,9}\.?\s?\d{1,2},?\s?\d{4})"
 _FORMAT = r"\s*(?:\((?:MM/DD/YYYY|DD/MM/YYYY)\))?"
