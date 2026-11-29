@@ -49,6 +49,15 @@ DEFAULTS: dict[str, Any] = {
     "MAX_TEXT_CHARS": 48_000,
     "RENDER_DPI": 150,
     "MAX_IMAGE_EDGE_PX": 2000,
+    # OCR of scans and photos (Tesseract). Its text does not go to the model: it is a second,
+    # independent reading used to check the model's numbers, like a PDF's own text layer.
+    # When the command is missing, OCR is skipped and the vision model's answer stands alone.
+    "OCR_ENABLED": True,
+    "OCR_COMMAND": "tesseract",
+    "OCR_LANGUAGES": "eng",
+    # Tesseract page segmentation mode; 4 keeps a statement's rows as lines.
+    "OCR_PAGE_MODE": 4,
+    "OCR_TIMEOUT_SECONDS": 60,
     # A PDF page counts as having a usable text layer above this many characters.
     "MIN_TEXT_CHARS_PER_PAGE": 40,
     "DEFAULT_CURRENCY": "CAD",

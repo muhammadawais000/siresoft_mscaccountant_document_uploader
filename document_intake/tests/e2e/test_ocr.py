@@ -1,0 +1,162 @@
+"""Scans and photos: OCR reads the image separately and checks the vision model's numbers."""
+
+import copy
+import json
+import stat
+import sys
+
+import pytest
+from django.urls import reverse
+
+from document_intake.extraction import sources
+from document_intake.models import DocType, ExtractionMethod
+from document_intake.services.extraction import prepare_input, run_extraction
+from document_intake.tests.card_fixtures import SCOTIA_PAGES, SCOTIA_TEXT, PageProvider, page
+from document_intake.tests.conftest import make_image
+from document_intake.tests.factories import DocumentFactory
+from document_intake.tests.fakes import RECEIPT, FakeProvider
+
+pytestmark = pytest.mark.django_db
+
+
+@pytest.fixture
+def fake_ocr(tmp_path, settings):
+    """Point OCR_COMMAND at a script that answers each page with the next given text."""
+
+    def install(pages: list[str], exit_code: int = 0) -> None:
+        (tmp_path / "pages.json").write_text(json.dumps(pages))
+        script = tmp_path / "fake-tesseract"
+        script.write_text(
+            f"#!{sys.executable}\n"
+            "import json, pathlib, sys\n"
+            "here = pathlib.Path(__file__).parent\n"
+            "pages = json.loads((here / 'pages.json').read_text())\n"
+            "counter = here / 'n'\n"
+            "n = int(counter.read_text()) if counter.exists() else 0\n"
+            "sys.stdin.buffer.read()\n"
+            "sys.stdout.write(pages[min(n, len(pages) - 1)])\n"
+            "counter.write_text(str(n + 1))\n"
+            f"sys.exit({exit_code})\n"
+        )
+        script.chmod(script.stat().st_mode | stat.S_IEXEC)
+        settings.DOCUMENT_INTAKE = {**settings.DOCUMENT_INTAKE, "OCR_COMMAND": str(script)}
+
+    return install
+
+
+def test_photo_gets_ocr_text_that_is_not_sent_to_the_model(fake_ocr) -> None:
+    fake_ocr(["SUBTOTAL 100.00\nHST 13.00\nTOTAL 113.00"])
+    prepared = prepare_input(make_image(), "image/png")
+    assert prepared.method == ExtractionMethod.VISION_OCR
+    assert "TOTAL 113.00" in prepared.ocr_text
+    assert prepared.text == ""  # the model gets the image, not the OCR text
+
+
+def test_without_ocr_the_vision_model_stands_alone(settings) -> None:
+    settings.DOCUMENT_INTAKE = {**settings.DOCUMENT_INTAKE, "OCR_COMMAND": "/no/such/tesseract"}
+    prepared = prepare_input(make_image(), "image/png")
+    assert prepared.method == ExtractionMethod.VISION
+    assert prepared.ocr_text == ""
+
+
+def test_failing_or_empty_ocr_is_skipped(fake_ocr) -> None:
+    fake_ocr(["TOTAL 113.00"], exit_code=1)
+    assert sources.ocr_images([make_image()]) == ""
+    fake_ocr(["xxxxxxxx\n   "])
+    assert sources.ocr_images([make_image()]) == ""
+
+
+def _receipt_photo(user, ocr_text, fake_ocr):
+    fake_ocr([ocr_text])
+    doc = DocumentFactory(
+        uploaded_by=user,
+        content=make_image(),
+        mime_type="image/png",
+        original_filename="receipt.png",
+        doc_type=DocType.RECEIPT,
+    )
+    run_extraction(doc.id, FakeProvider(RECEIPT))
+    doc.refresh_from_db()
+    return doc
+
+
+def test_receipt_photo_amounts_found_by_ocr(user, fake_ocr) -> None:
+    doc = _receipt_photo(
+        user, "Screws 50.00\nDrill bit 50.00\nSUBTOTAL 100.00\nHST 13.00\nTOTAL 113.00", fake_ocr
+    )
+    result = doc.latest_result()
+    assert result.extraction_method == ExtractionMethod.VISION_OCR
+    assert not result.issues.filter(rule_code="value_not_in_text").exists()
+
+
+def test_receipt_photo_total_the_ocr_does_not_see_is_flagged(user, fake_ocr) -> None:
+    doc = _receipt_photo(user, "SUBTOTAL 100.00\nHST 13.00\nTOTAL 118.00", fake_ocr)
+    issue = doc.latest_result().issues.get(rule_code="value_not_in_text")
+    assert issue.field_key == "total"
+    assert "113.00 is not in the document text" in issue.message
+
+
+def _card_photo(user, ocr_text, fake_ocr, missed=None):
+    fake_ocr([ocr_text])
+    doc = DocumentFactory(
+        uploaded_by=user,
+        content=make_image(),
+        mime_type="image/png",
+        original_filename="statement.png",
+        doc_type=DocType.CREDIT_CARD_STATEMENT,
+    )
+    run_extraction(doc.id, PageProvider(copy.deepcopy(SCOTIA_PAGES), missed))
+    doc.refresh_from_db()
+    return doc
+
+
+def test_card_statement_photo_is_checked_like_a_pdf(auth_client, user, fake_ocr) -> None:
+    doc = _card_photo(user, "\n".join(SCOTIA_TEXT[0]), fake_ocr)
+    data = auth_client.get(reverse("document_intake_api:document-result", args=[doc.id])).json()
+    assert data["extraction_method"] == ExtractionMethod.VISION_OCR
+    assert data["status"] == "ok", data["warnings"]
+    assert data["checks"]["rows_ok"] is True  # rows counted in the OCR text
+    assert data["checks"]["closing_ok"] is True
+    assert any("checked against text read with OCR" in n for n in data["notes"])
+
+
+def test_card_statement_photo_where_ocr_and_model_disagree(auth_client, user, fake_ocr) -> None:
+    text = "\n".join(SCOTIA_TEXT[0]).replace("SHOP ONE OTTAWA ON 25.00", "SHOP ONE OTTAWA ON 26.00")
+    # The OCR line "26.00" matches no row, so it is asked for again; nothing comes back.
+    doc = _card_photo(user, text, fake_ocr, missed={1: page([])})
+    data = auth_client.get(reverse("document_intake_api:document-result", args=[doc.id])).json()
+    assert data["status"] == "needs_review"
+    line = next(x for x in data["lines"] if x["debit"] == "25.00")
+    assert "not found in the PDF text" in line["status_reason"]
+
+
+def test_ocr_row_count_that_differs_asks_for_a_look(auth_client, user, fake_ocr) -> None:
+    """OCR joined two rows into one line: a look is asked for, approval is not blocked."""
+    lines = list(SCOTIA_TEXT[0])
+    i = next(n for n, x in enumerate(lines) if x.startswith("003 "))
+    lines[i - 1 : i + 1] = [lines[i - 1] + " " + lines[i]]
+    doc = _card_photo(user, "\n".join(lines), fake_ocr)
+    data = auth_client.get(reverse("document_intake_api:document-result", args=[doc.id])).json()
+    assert data["checks"]["rows_ok"] is None
+    assert data["status"] == "needs_review"
+    rows_issue = next(i for i in data["issues"] if i["rule_code"].startswith("card_rows"))
+    assert rows_issue["severity"] == "warning"
+
+
+def test_ocr_and_model_disagree_on_a_sign(auth_client, user, fake_ocr) -> None:
+    pages = copy.deepcopy(SCOTIA_PAGES)
+    payment = next(r for r in pages[1]["transactions"] if "PAYMENT" in r["description"])
+    payment.update(amount="100.00", amount_raw="100.00")  # the model lost the minus
+    fake_ocr(["\n".join(SCOTIA_TEXT[0])])
+    doc = DocumentFactory(
+        uploaded_by=user,
+        content=make_image(),
+        mime_type="image/png",
+        original_filename="statement.png",
+        doc_type=DocType.CREDIT_CARD_STATEMENT,
+    )
+    run_extraction(doc.id, PageProvider(pages))
+    data = auth_client.get(reverse("document_intake_api:document-result", args=[doc.id])).json()
+    assert [r["amount"] for r in data["credits"]] == ["100.00"]  # OCR's "100.00-" was used
+    assert data["status"] == "needs_review"
+    assert any("OCR and the model disagree on the sign" in w for w in data["warnings"])

@@ -55,6 +55,9 @@ Open `http://SERVER-IP:8003`. (With `make` installed: `make server-up`, `make se
 Do not also start the local stack (`docker compose up` without `-f`): it would try to
 use port 8003 too.
 
+OCR (Tesseract) for scans and photos is built into the image; nothing to install. It runs on
+the CPU, a few seconds per page.
+
 ## 4. Check that extraction runs on the GPU
 
 Upload a document, and while it is processing:

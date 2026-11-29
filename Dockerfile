@@ -8,9 +8,11 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     UV_LINK_MODE=copy \
     PATH="/opt/venv/bin:$PATH"
 
-# libmagic: real MIME detection. No model weights are bundled in this image.
+# libmagic: real MIME detection. Tesseract: OCR of scans and photos, used to check what the
+# vision model read (English and French). No model weights are bundled in this image.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends libmagic1 \
+       tesseract-ocr tesseract-ocr-eng tesseract-ocr-fra \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=ghcr.io/astral-sh/uv:0.12.5 /uv /usr/local/bin/uv

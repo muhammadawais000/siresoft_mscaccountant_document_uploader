@@ -47,10 +47,17 @@ class PreparedInput:
     page_count: int
     text: str = ""
     images: tuple[bytes, ...] = ()
+    # Scans and photos: text read by OCR. Never sent to the model; used to check its answer.
+    ocr_text: str = ""
 
     @property
     def vision(self) -> bool:
-        return self.method == ExtractionMethod.VISION
+        return self.method in (ExtractionMethod.VISION, ExtractionMethod.VISION_OCR)
+
+    @property
+    def checking_text(self) -> str:
+        """The text the model's answer is checked against: the PDF's own text, or OCR."""
+        return self.text or self.ocr_text
 
 
 def prepare_input(data: bytes, mime_type: str) -> PreparedInput:
@@ -68,11 +75,17 @@ def prepare_input(data: bytes, mime_type: str) -> PreparedInput:
                     "The PDF text is longer than the configured model context allows."
                 )
             return PreparedInput(ExtractionMethod.PDF_TEXT, pdf.page_count, text=text)
-        images = sources.render_pdf_pages(data)
-        return PreparedInput(ExtractionMethod.VISION, pdf.page_count, images=tuple(images))
+        return _vision(pdf.page_count, sources.render_pdf_pages(data))
     if mime_type.startswith("image/"):
-        return PreparedInput(ExtractionMethod.VISION, 1, images=tuple(sources.load_image(data)))
+        return _vision(1, sources.load_image(data))
     raise ExtractionError(f"No extraction route for content type {mime_type}.")
+
+
+def _vision(page_count: int, images: list[bytes]) -> PreparedInput:
+    """Scans and photos: page images for the model, and OCR text to check it with."""
+    ocr = sources.ocr_images(images)
+    method = ExtractionMethod.VISION_OCR if ocr else ExtractionMethod.VISION
+    return PreparedInput(method, page_count, images=tuple(images), ocr_text=ocr)
 
 
 def _request(prepared: PreparedInput, task: str, schema: dict[str, Any]) -> ModelRequest:
@@ -188,7 +201,7 @@ def _store(
         result = ExtractionResult.objects.create(
             document=document,
             version=last + 1,
-            raw_text=prepared.text,
+            raw_text=prepared.checking_text,
             structured_data=data,
             extraction_method=prepared.method,
             provider=provider.name,

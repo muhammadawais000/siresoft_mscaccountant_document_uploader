@@ -14,7 +14,13 @@ from pydantic import BaseModel
 from document_intake.conf import intake_settings
 from document_intake.extraction import parsing
 from document_intake.extraction import statement_processor as processor
-from document_intake.models import DocType, ExtractedField, ExtractedLine, ExtractionResult
+from document_intake.models import (
+    DocType,
+    ExtractedField,
+    ExtractedLine,
+    ExtractionMethod,
+    ExtractionResult,
+)
 from document_intake.validators import Issue
 from document_intake.validators.types import Sev
 
@@ -162,6 +168,7 @@ def build_report(
         summary=_summary(data["summary"] or {}, data.get("summary_from_text") or [], warnings),
         sections=data.get("section_totals") or [],
         text_rows=processor.count_rows(pages),
+        rows_from_ocr=result.extraction_method == ExtractionMethod.VISION_OCR,
     )
     debits, credits, unclassified = processor.split_rows(rows)
     totals = processor.compute_totals(rows)
@@ -171,6 +178,11 @@ def build_report(
     ]
     corrected = sum(1 for row in data.get("transactions") or [] if row.get("sign_corrected"))
     notes: list[str] = []
+    if result.extraction_method == ExtractionMethod.VISION_OCR:
+        notes.append(
+            "Scan or photo: the model's numbers were checked against text read with OCR. "
+            "Where OCR and the model disagree, the statement needs review."
+        )
     if data.get("balances_rechecked"):
         notes.append(
             "The previous and new balance were read again and checked against the "
@@ -182,7 +194,14 @@ def build_report(
             f"{section} payment{'s' if section != 1 else ''} printed without a minus under the "
             "statement's payments heading; taken as credit. No action needed."
         )
-    if corrected:
+    ocr = result.extraction_method == ExtractionMethod.VISION_OCR
+    if corrected and ocr:
+        # Two fallible readers disagree on the sign: OCR's is used, a person must look.
+        warnings.append(
+            f"OCR and the model disagree on the sign of {corrected} "
+            f"row{'s' if corrected != 1 else ''}; OCR's sign was used. Check them on the image."
+        )
+    if corrected and not ocr:
         notes.append(
             f"The model got the sign wrong on {corrected} row{'s' if corrected != 1 else ''}; "
             "the sign printed in the PDF was used. No action needed."
@@ -197,13 +216,29 @@ def build_report(
         for key, label, value in _not_in_text(fields, _model_summary(data), pages)
     ]
     warnings += [message for _, message in unverified]
+    # Every amount must also be in the document's own text (PDF text or OCR): a second,
+    # independent reading. Checked live, so a reviewer's correction clears it.
+    in_text = processor.printed_amounts(pages) if pages else set()
+    unseen = [row for row in rows if in_text and row.amount and abs(row.amount) not in in_text]
+    warnings += [
+        f"Line {row.line_no}: {abs(row.amount):,.2f} is not in the document text; "
+        "check it against the document."
+        for row in unseen
+        if row.amount is not None
+    ]
     warnings += [check.message for check in checks if check.failed]
     closing = None
     if previous is not None and not unclassified:  # never a balance with amounts left out
         closing = processor.calculated_closing(previous, totals)
     return CardReport(
         status=(
-            "needs_review" if conflicts or unverified or any(c.failed for c in checks) else "ok"
+            "needs_review"
+            if conflicts
+            or unverified
+            or unseen
+            or (corrected and ocr)
+            or any(c.failed for c in checks)
+            else "ok"
         ),
         debits=debits,
         credits=credits,

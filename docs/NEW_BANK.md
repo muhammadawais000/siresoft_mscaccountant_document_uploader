@@ -44,3 +44,19 @@ invented names (see `tests/card_fixtures.py`), so later changes never break it.
 
 Layouts covered by tests: BMO (cards with sections and tax columns), TD, CIBC (payments under
 their own heading, without a minus), Scotia (reference number before the dates, "500.00-").
+
+## Scans and photos
+
+A scan or photo has no text layer. The vision model reads the image, and Tesseract OCR reads
+the same image separately; OCR's text is never sent to the model. The code then checks the
+model's numbers against OCR's text, as it does with a PDF's own text:
+
+- an amount the OCR text does not show is flagged, and the statement needs review;
+- if OCR and the model disagree on a sign, OCR's is used and the statement needs review;
+- the row count from OCR only asks for a look (OCR can join or split lines);
+- receipts and invoices: subtotal, taxes and total must appear in the OCR text.
+
+The review page shows "Vision model, checked with OCR". Without Tesseract installed
+(`OCR_ENABLED`, `OCR_COMMAND` in `DOCUMENT_INTAKE`) the vision model's answer stands alone and
+scans are checked by arithmetic only. Tesseract is part of the Docker image (English and
+French); set `OCR_LANGUAGES` to `eng+fra` for French documents.

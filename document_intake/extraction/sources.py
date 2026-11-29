@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import io
+import logging
 import re
+import subprocess
 from dataclasses import dataclass
 
 import pdfplumber
@@ -14,6 +16,8 @@ from document_intake.conf import intake_settings
 from document_intake.exceptions import DocumentTooLarge, ExtractionError
 
 # Redaction masks ("xxxxxxxx", "*****") are text, but they say nothing about the document.
+logger = logging.getLogger(__name__)
+
 _MASK = re.compile(r"[xX*#]{3,}")
 _WORD_CHAR = re.compile(r"[A-Za-z0-9]")
 
@@ -78,6 +82,44 @@ def read_pdf_text(fp: io.BytesIO) -> PdfText:
         # pdfminer raises a variety of types for encrypted / corrupt files.
         raise ExtractionError("The PDF is encrypted or cannot be read.") from exc
     return PdfText(page_count=page_count, pages=tuple(pages))
+
+
+def ocr_page(png: bytes) -> str:
+    """Text of one page image, read by Tesseract. Raises OSError / SubprocessError."""
+    command = [
+        str(intake_settings.OCR_COMMAND),
+        "stdin",
+        "stdout",
+        "-l",
+        str(intake_settings.OCR_LANGUAGES),
+        "--psm",
+        str(intake_settings.OCR_PAGE_MODE),
+    ]
+    done = subprocess.run(  # noqa: S603 - fixed argument list from settings, no shell
+        command,
+        input=png,
+        capture_output=True,
+        timeout=float(intake_settings.OCR_TIMEOUT_SECONDS),
+        check=True,
+    )
+    return done.stdout.decode("utf-8", errors="replace")
+
+
+def ocr_images(images: tuple[bytes, ...] | list[bytes]) -> str:
+    """All pages as "--- Page n ---" text, like a PDF's text layer; "" when OCR is off,
+    not installed or fails (the vision model's answer then stands alone)."""
+    if not intake_settings.OCR_ENABLED or not images:
+        return ""
+    pages = []
+    try:
+        for image in images:
+            pages.append(ocr_page(image))
+    except (OSError, subprocess.SubprocessError) as exc:
+        logger.warning("OCR skipped", extra={"error": type(exc).__name__})
+        return ""
+    if not any(readable_chars(page) for page in pages):
+        return ""
+    return "\n\n".join(f"--- Page {i} ---\n{page}" for i, page in enumerate(pages, 1))
 
 
 def _to_png(image: Image.Image) -> bytes:

@@ -27,6 +27,10 @@ fi
 
 say "System packages"
 dnf install -y git file-libs tar gzip >/dev/null
+# OCR for scans and photos (checks the vision model). Needs EPEL on some releases; the app
+# works without it, scans are then checked by arithmetic only.
+dnf install -y tesseract tesseract-langpack-eng >/dev/null 2>&1 \
+    || echo "Note: tesseract not installed (enable EPEL to add OCR for scans)."
 
 say "Service user and folders"
 id "$APP_USER" >/dev/null 2>&1 || useradd --system --home-dir "$BASE" --shell /sbin/nologin "$APP_USER"

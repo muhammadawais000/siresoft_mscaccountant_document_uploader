@@ -26,6 +26,7 @@ class DocumentStatus(models.TextChoices):
 class ExtractionMethod(models.TextChoices):
     PDF_TEXT = "pdf_text", "PDF text layer"
     VISION = "vision", "Vision model"
+    VISION_OCR = "vision_ocr", "Vision model, checked with OCR"
 
 
 class FieldStatus(models.TextChoices):

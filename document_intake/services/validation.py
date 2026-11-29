@@ -14,6 +14,7 @@ from django.utils import timezone
 
 from document_intake.conf import intake_settings
 from document_intake.extraction import parsing
+from document_intake.extraction import statement_processor as processor
 from document_intake.extraction.schemas import REVIEWER_KEYS, family
 from document_intake.models import (
     DocType,
@@ -30,6 +31,7 @@ from document_intake.validators import (
     derive_statuses,
     validate,
 )
+from document_intake.validators.types import Sev
 
 from . import card_statement
 
@@ -80,6 +82,38 @@ def line_input(row: ExtractedLine, doc_type: str) -> LineInput:
     return line.as_input()
 
 
+RECEIPT_AMOUNTS = ("subtotal", "gst", "hst", "pst", "total")
+
+
+def amounts_not_in_text(
+    raw_text: str, rows: list[ExtractedField], fields: dict[str, FieldInput]
+) -> list[Issue]:
+    """Receipt and invoice amounts that the document's own text does not show.
+
+    The text is the PDF's text layer or, for scans and photos, what OCR read: a second
+    reading, independent of the model. Without any text (OCR off) nothing is checked.
+    """
+    pages = processor.split_pages(raw_text)
+    if not pages:
+        return []
+    printed = processor.printed_amounts(pages)
+    labels = {row.key: row.label for row in rows}
+    issues = []
+    for key in RECEIPT_AMOUNTS:
+        value = fields[key].parsed if key in fields else None
+        if isinstance(value, Decimal) and value != 0 and abs(value) not in printed:
+            issues.append(
+                Issue(
+                    "value_not_in_text",
+                    Sev.WARNING,
+                    f"{labels.get(key, key)} {value:,.2f} is not in the document text "
+                    "(PDF text or OCR); check it against the document.",
+                    key,
+                )
+            )
+    return issues
+
+
 def _key(issue: Issue | ValidationIssue) -> IssueKey:
     return (issue.rule_code, issue.field_key or "", issue.line_no, issue.message)
 
@@ -98,6 +132,8 @@ def validate_result(result: ExtractionResult) -> list[ValidationIssue]:
     if report is not None:
         removed = result.structured_data.get("removed_rows") or []
         found += card_statement.report_issues(report, removed)
+    if family(doc_type) == "receipt_invoice":
+        found += amounts_not_in_text(result.raw_text, field_rows, fields)
     field_status, line_status = derive_statuses(fields, lines, found, reviewer_keys=REVIEWER_KEYS)
 
     with transaction.atomic():

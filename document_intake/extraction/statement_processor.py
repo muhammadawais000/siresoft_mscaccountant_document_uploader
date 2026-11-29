@@ -480,6 +480,7 @@ def merge_pages(answers: Sequence[tuple[int, PrintedPage]], pages: Sequence[str]
         for key, value in answer.summary.model_dump().items():
             if summary[key] is None and value is not None and value.strip():
                 summary[key] = value
+    model_summary = dict(summary)
     from_text = read_summary(pages)
     summary.update(from_text)
     for key in ("statement_date", "period_start", "period_end", "payment_due_date"):
@@ -590,6 +591,7 @@ def merge_pages(answers: Sequence[tuple[int, PrintedPage]], pages: Sequence[str]
         "closing_balance": _plain_amount(summary["new_balance"]),
         "summary": summary,
         "summary_from_text": sorted(from_text),
+        "summary_model": model_summary,
         "section_totals": sections,
         "transactions": transactions,
         "removed_rows": removed,
@@ -779,15 +781,18 @@ def run_checks(
     summary: Mapping[str, Decimal | None],
     sections: Sequence[Mapping[str, Any]],
     text_rows: int | None,
+    rows_from_ocr: bool = False,
 ) -> list[Check]:
-    """The five checks, always in the same order."""
+    """The five checks, always in the same order. ``rows_from_ocr``: the row count comes
+    from OCR, which can join or split lines, so a different count asks for a look instead
+    of failing."""
     totals = compute_totals(rows)
     missing = [row.line_no for row in rows if row.amount is None]
     return [
         _closing_check(totals, previous, printed_closing, bool(missing)),
         _total_check("debits_ok", "Purchases", totals.total_debits, debit_parts(summary)),
         _total_check("credits_ok", "Payments", totals.total_credits, credit_parts(summary)),
-        _rows_check(len(rows), text_rows, missing),
+        _rows_check(len(rows), text_rows, missing, rows_from_ocr),
         _section_check(rows, sections),
     ]
 
@@ -830,7 +835,9 @@ def _total_check(code: str, label: str, actual: Decimal, parts: Parts | None) ->
     )
 
 
-def _rows_check(count: int, text_rows: int | None, missing: Sequence[int]) -> Check:
+def _rows_check(
+    count: int, text_rows: int | None, missing: Sequence[int], from_ocr: bool = False
+) -> Check:
     label = "All rows extracted"
     if missing:
         numbers = ", ".join(str(n) for n in missing)
@@ -840,6 +847,12 @@ def _rows_check(count: int, text_rows: int | None, missing: Sequence[int]) -> Ch
         return Check(code="rows_ok", label=label, ok=False, message=message)
     if text_rows is None:
         message = "The rows cannot be counted in this document (scan or unknown layout)."
+        return Check(code="rows_ok", label=label, ok=None, message=message, required=True)
+    if from_ocr and count != text_rows:
+        message = (
+            f"{count} rows extracted; OCR sees {text_rows} transaction lines. OCR can join or "
+            "split lines, so compare the rows with the image."
+        )
         return Check(code="rows_ok", label=label, ok=None, message=message, required=True)
     message = f"{count} rows extracted, {text_rows} rows printed in the PDF."
     return Check(

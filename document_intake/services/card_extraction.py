@@ -50,13 +50,18 @@ def extract_card_statement(
     system = prompts.card_system_prompt(str(intake_settings.DEFAULT_CURRENCY))
     task = prompts.TASK_PROMPTS[DocType.CREDIT_CARD_STATEMENT]
     schema = schemas.SCHEMA_FOR_TYPE[DocType.CREDIT_CARD_STATEMENT]
-    pages = processor.split_pages(prepared.text)
+    pages = processor.split_pages(prepared.checking_text)
 
     requests: list[tuple[int, ModelRequest]] = []
     if prepared.vision:
         count = len(prepared.images)
+        # With OCR text for every page, pages without transactions are skipped as for PDFs.
+        layout = processor.read_layout(pages) if len(pages) == count else None
         for number, image in enumerate(prepared.images, 1):
-            user = prompts.card_page_prompt(task, number, count, "")
+            if layout is not None and not processor.needs_model(pages[number - 1], number):
+                continue
+            card = layout.first_card[number] if layout is not None else ""
+            user = prompts.card_page_prompt(task, number, count, card)
             request = ModelRequest(system, user, schema, images=(image,), vision=True)
             requests.append((number, request))
     else:
@@ -78,7 +83,8 @@ def extract_card_statement(
     # Printed rows the model left out (for example the last row under a new card header):
     # ask once more with only those lines. Anything still missing fails the row check.
     by_page: dict[int, list[str]] = {}
-    for missed in data["missed_lines"]:
+    # Not for scans: OCR lines can be broken, and the model could make rows out of them.
+    for missed in [] if prepared.vision else data["missed_lines"]:
         by_page.setdefault(missed["page"], []).extend(
             line for line in (missed["line"], missed["next_line"]) if line
         )
@@ -144,8 +150,10 @@ def _settle_balances(
     before, after = _amount(data["opening_balance"]), _amount(data["closing_balance"])
     if before is not None and after is not None and before - credits + debits == after:
         return
-    previous = _options(data["opening_balance"])
-    new = _options(data["closing_balance"])
+    # The text's values first, then the model's own (an OCR misread must not win).
+    model = data.get("summary_model") or {}
+    previous = _options(data["opening_balance"], model.get("previous_balance"))
+    new = _options(data["closing_balance"], model.get("new_balance"))
     pair = processor.choose_balances(previous, new, credits, debits)
     if pair is None:
         if prepared.vision:
