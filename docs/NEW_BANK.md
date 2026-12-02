@@ -74,8 +74,17 @@ Bank statements follow the same idea, with one more help: the running balance.
 - **Digital PDFs**: rows are read by code when each transaction line ends in its amounts
   (amount and balance, or withdrawal / deposit / balance with "-" for the empty column).
   Tested: BMO business (overdraft, every row with a balance), CIBC line of credit (negative
-  balances), a three-column layout with "-" placeholders. The model is not called, unless
-  the text labels neither the balances nor the period.
+  balances), a three-column layout with "-" placeholders, and TD business chequing (the
+  date after the amount, a balance only at a day's end, "OD" for an overdrawn balance). The
+  model is not called, unless the text labels neither the balances nor the period.
+- **Long days**: between two printed balances up to 16 rows are solved from the balances
+  alone. A longer stretch (TD prints one balance a day) is accepted when the printed
+  columns add up to the balances exactly; those rows show `decided_by: column`.
+- **A layout the text lines do not fit**: the rows are read again by column position
+  (`extraction/bank_layout.py`), from the heading line ("Date Description Withdrawals
+  Deposits Balance", also printed on two lines). If a bank names a column differently
+  ("Paid out", "Money in"), add the word to `BANK_COLUMN_HEADINGS` in settings; no code.
+  Balances with "OD"/"DR" are overdrawn, "CR" in funds.
 - **Scans and other layouts**: the model copies each page (`BANK_PAGE_SCHEMA`): the amount
   under the column it is printed in, and a balance only where one is printed.
 - **Withdrawal or deposit is decided by code**: between two printed balances the rows must

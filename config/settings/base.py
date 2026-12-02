@@ -191,3 +191,14 @@ LOGGING: dict[str, Any] = {
         "PIL": {"level": "WARNING"},
     },
 }
+
+# ----------------------------------------------------------------- Size limits from .env
+# Set only when the variable is present, so a value set above (or a server's own edit of
+# DOCUMENT_INTAKE) stays unless .env says otherwise. Defaults are in document_intake/conf.py.
+for _key, _var in (
+    ("MAX_PAGES", "INTAKE_MAX_PAGES"),
+    ("MAX_VISION_PAGES", "INTAKE_MAX_VISION_PAGES"),
+    ("MAX_TEXT_CHARS", "INTAKE_MAX_TEXT_CHARS"),
+):
+    if env.str(_var, default=""):
+        DOCUMENT_INTAKE[_key] = env.int(_var)

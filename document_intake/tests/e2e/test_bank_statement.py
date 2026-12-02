@@ -424,3 +424,86 @@ def test_text_rows_that_do_not_add_up_are_read_by_the_model_too(user) -> None:
         ("Cheque,NO.12", Decimal("50.00"), None),
     ]
     assert result.model_name == "fake-text"
+
+
+# The date after the amount, a balance only at a day's end, "OD" for an overdrawn balance,
+# and a deposit printed against the date (like TD). Eighteen rows on one day: more than
+# every split can be tried for, so the printed columns are accepted when they add up.
+def _date_last_rows() -> list[str]:
+    deposits = [f"CARD DEPOSIT {n:02d} 10.00JUN02" for n in range(10)]
+    fees = [f"CARD FEE {n:02d} 5.00 JUN02" for n in range(7)]
+    return [*deposits, *fees, "CARD FEE 07 5.00 JUN02 940.00OD"]
+
+
+DATE_LAST_TEXT = [
+    [
+        "MAPLE TRUST",
+        "Statement of Account Account Type Statement From - To",
+        "Branch No. Account No. MAY 30/26 - JUN 30/26",
+        "BUSINESS CHEQUING",
+        "1234 1234-5678901 EVERY DAY 1 2",
+        "DESCRIPTION CHEQUE/DEBIT DEPOSIT/CREDIT DATE BALANCE",
+        "BALANCE FORWARD MAY30 1,000.00OD",
+        *_date_last_rows(),
+        "TRANSFER FROM SAVINGS 1,000.00JUN03 60.00",
+        "No. Amount",
+        "0 CHQS ENCLOSED NEXT STATEMENT DATE IS JUL 31/26",
+        "MONTHLY AVER. CR. BAL. $0.00",
+    ],
+    [
+        "DESCRIPTION CHEQUE/DEBIT DEPOSIT/CREDIT DATE BALANCE",
+        "BALANCE FORWARD JUN03 60.00",
+        "MONTHLY PLAN FEE 9.00 JUN30 51.00",
+        "0 CHQS ENCLOSED NEXT STATEMENT DATE IS JUL 31/26",
+    ],
+]
+
+
+def test_date_after_the_amount_and_overdrawn_balances(user) -> None:
+    provider = BankPages()
+    result = run(user, make_pdf(DATE_LAST_TEXT), provider)
+
+    assert provider.asked == []
+    found = lines(result)
+    assert len(found) == 20
+    assert found[0] == ("CARD DEPOSIT 00", None, Decimal("10.00"))
+    assert found[10] == ("CARD FEE 00", Decimal("5.00"), None)
+    assert found[-2] == ("TRANSFER FROM SAVINGS", None, Decimal("1000.00"))
+    assert found[-1] == ("MONTHLY PLAN FEE", Decimal("9.00"), None)
+    data = result.structured_data
+    assert data["opening_balance"] == "-1000.00"
+    assert data["closing_balance"] == "51.00"
+    assert data["statement_period_start"] == "2026-05-30"
+    assert data["statement_period_end"] == "2026-06-30"
+    assert data["account_last4"] == "8901"
+    assert data["transactions"][0]["date"] == "2026-06-02"
+    assert {row["decided_by"] for row in data["transactions"][:18]} == {"column"}
+    assert data["extraction"]["quality"]["status"] == "extraction_success"
+    assert not {"balance_mismatch", "running_balance_mismatch"} & set(codes(result))
+
+
+def test_date_last_line_shapes() -> None:
+    assert bank._date_last("AMEX 9308 MSP 22.01JUN02") == "JUN02 AMEX 9308 MSP - 22.01 -"
+    assert bank._date_last("TAX PYT FEE 4.00 JUN02 20,528.92OD") == (
+        "JUN02 TAX PYT FEE 4.00 - -20,528.92"
+    )
+    assert bank._date_last("BALANCE FORWARD MAY30 13,692.80OD") == (
+        "MAY30 BALANCE FORWARD -13,692.80"
+    )
+    # A balance overprinted by the page footer is dropped; the next page's forward has it.
+    assert bank._date_last("EF0602 MSP 1,020.15JUN03 No. A1m8,o3u1n5t.98OD") == (
+        "JUN03 EF0602 MSP - 1,020.15 -"
+    )
+    # Other banks' lines are left alone.
+    for line in ("Sep 2 E-TRANSFER 100.00 41,026.18", "Opening balance JUN02", "Paid JUN02"):
+        assert bank._date_last(line) == line
+
+
+def test_long_stretch_whose_columns_do_not_add_up_is_not_accepted() -> None:
+    rows = [
+        bank.BankRow("JUN02", f"row {n}", Decimal("10.00"), None, 1, "credit") for n in range(18)
+    ]
+    rows[-1].balance = Decimal("100.00")  # the columns say +180.00
+    result = bank.settle(rows, [], Decimal("0.00"), Decimal("100.00"))
+    assert result.unbalanced == 1
+    assert all(row.unbalanced for row in rows)

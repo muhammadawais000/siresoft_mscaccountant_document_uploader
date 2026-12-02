@@ -27,7 +27,7 @@ Every result records how it was read in `structured_data["extraction"]`:
 
 | Key | Meaning |
 |---|---|
-| `primary` | `pdf_text`, `model_pages` (text layout code does not read) or `vision` (scan) |
+| `primary` | `pdf_text`, `pdf_positions` (rows placed by column position), `model_pages` (layout neither reader knows) or `vision` (scan) |
 | `quality` | final status, problems (code, message, pages) and facts |
 | `primary_quality` | the PDF text reading's own status, before any fallback |
 | `fallback` | `used`, `reasons` (problem codes), `pages`, `outcome` (`used`, `kept_text`, `failed`), `error` (exception type only) |
@@ -52,6 +52,19 @@ Measured, not estimated:
 Card statements: rows found, the text's transaction line count matches, no printed row left
 unread, previous and new balance found. Their full checks (purchases, payments, per-card
 totals) stay on the review page (`services/card_statement.py`).
+
+## Two readers by code before any model
+
+1. **Text lines** (`bank_processor.rows_from_text`): known line shapes. Runs first.
+2. **Column position** (`bank_layout`): only when the text reading is not `extraction_success`.
+   It finds the heading line (words from `BANK_COLUMN_HEADINGS`, also on two lines) and puts
+   each amount in the column it is printed under, so a new bank's layout usually needs no
+   code. Its reading is kept only if the same checks find it better (`_better`); an error in
+   it is logged (type only) and the text reading stands. `BANK_ROWS_FROM_POSITIONS: False`
+   turns it off.
+
+A statement the text reads completely is never read a second way, so its result cannot
+change. Either reader's rows go through the same balance checks.
 
 ## When Qwen is asked
 

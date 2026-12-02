@@ -10,7 +10,7 @@ import io
 import logging
 import time
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from django.db import transaction
@@ -50,6 +50,8 @@ class PreparedInput:
     images: tuple[bytes, ...] = ()
     # Scans and photos: text read by OCR. Never sent to the model; used to check its answer.
     ocr_text: str = ""
+    # Digital PDFs: the file itself, for readers that need where words sit on the page.
+    pdf: bytes = field(default=b"", repr=False)
 
     @property
     def vision(self) -> bool:
@@ -75,7 +77,7 @@ def prepare_input(data: bytes, mime_type: str) -> PreparedInput:
                 raise DocumentTooLarge(
                     "The PDF text is longer than the configured model context allows."
                 )
-            return PreparedInput(ExtractionMethod.PDF_TEXT, pdf.page_count, text=text)
+            return PreparedInput(ExtractionMethod.PDF_TEXT, pdf.page_count, text=text, pdf=data)
         return _vision(pdf.page_count, sources.render_pdf_pages(data))
     if mime_type.startswith("image/"):
         return _vision(1, sources.load_image(data))

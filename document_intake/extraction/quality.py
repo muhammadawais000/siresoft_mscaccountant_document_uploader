@@ -259,7 +259,7 @@ class ExtractionRecord:
     the reading is, and why and where the model helped. No statement content in here
     except page numbers and problem codes."""
 
-    primary: str  # "pdf_text", "model_pages", "vision"
+    primary: str  # "pdf_text", "pdf_positions", "model_pages", "vision"
     calls: list[ModelCall] = field(default_factory=list)
     fallback_reasons: list[str] = field(default_factory=list)
     fallback_pages: list[int] = field(default_factory=list)

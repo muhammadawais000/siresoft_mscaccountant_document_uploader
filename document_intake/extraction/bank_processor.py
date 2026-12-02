@@ -119,7 +119,9 @@ _TOTALS = re.compile(r"totals?\b|number\s*of|no\.\s*of", re.I)
 _CLOSING_TOTALS = re.compile(r"closing\s*totals?", re.I)
 _HEADER = re.compile(r"\bdescription\b|\bparticulars\b|\bdetails\b", re.I)
 _NOT_DESCRIPTION = re.compile(
-    r"^\(?continued\)?$|page\s*\d+\s*of\s*\d+|copyright|©|www\.|https?:|^[●•▪]", re.I
+    r"^\(?continued\)?$|page\s*\d+\s*of\s*\d+|copyright|©|www\.|https?:|^[●•▪]"
+    r"|^no\.\s*amount$",
+    re.I,
 )
 _MONTH = (
     r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?"
@@ -132,6 +134,39 @@ _DATE_START = re.compile(
 )
 _MONEY_TOKEN = re.compile(r"^[-+]?\(?\$?-?\(?(?:\d{1,3}(?:,\d{3})+|\d+)\.\d{2}\)?-?$")
 _DASHES = frozenset({"-", "\u2013", "\u2014"})  # hyphen, en dash, em dash
+# A row whose date comes after its amount and before the balance (TD):
+# "AMEX 9308134312 MSP 22.01JUN02", "TAX PYT FEE 4.00 JUN02 20,528.92OD",
+# "BALANCE FORWARD MAY30 13,692.80OD". "OD" marks an overdrawn (negative) balance. The
+# deposit column ends where the date column starts, so a deposit touches the date and a
+# withdrawal has a space before it; the printed balances still decide (``settle``).
+_PLAIN_MONEY = r"(?:\d{1,3}(?:,\d{3})+|\d+)\.\d{2}"
+_DATE_LAST = re.compile(
+    rf"^(?P<description>.*?)\s*(?:(?P<amount>{_PLAIN_MONEY})(?P<gap>\s?))?"
+    r"(?P<date>(?:JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)\d{2})"
+    rf"(?:\s+(?P<balance>{_PLAIN_MONEY})(?P<od>OD)?)?(?:\s+(?P<tail>\S.*))?$"
+)
+# Where a statement's list ends and its page footer starts (TD: "0 CHQS ENCLOSED").
+_LIST_END = re.compile(r"\bchqs?\s+enclosed\b|\bnext\s+statement\s+date\b", re.I)
+
+
+def _date_last(line: str) -> str:
+    """A date-after-amount row (``_DATE_LAST``) in the usual shape, date first:
+    "JUN02 TAX PYT FEE 4.00 - -20,528.92". Other lines are returned unchanged."""
+    if _DATE_START.match(line):
+        return line
+    match = _DATE_LAST.match(line)
+    if not match or not (match["amount"] or match["balance"]):
+        return line
+    if match["tail"] and (not match["amount"] or match["balance"] or _money(match["tail"])):
+        return line  # something after the date that is not a page artefact
+    description = match["description"].strip()
+    balance = "-"
+    if match["balance"]:
+        balance = ("-" if match["od"] else "") + match["balance"]
+    if not match["amount"]:
+        return f"{match['date']} {description} {balance}"
+    withdrawal, deposit = (match["amount"], "-") if match["gap"] else ("-", match["amount"])
+    return f"{match['date']} {description} {withdrawal} {deposit} {balance}"
 
 
 def _money(token: str) -> Decimal | None:
@@ -227,11 +262,14 @@ def rows_from_text(pages: Sequence[str]) -> ReadStatement | None:
         extra = 0  # continuation lines added to ``last``
         added: list[tuple[BankRow, str]] = []
         for raw_line in page.splitlines():
-            line = raw_line.strip()
+            line = _date_last(raw_line.strip())
             if not line:
                 continue
             if _is_header(line):
                 in_table, last = True, None
+                continue
+            if in_table and _LIST_END.search(line):
+                in_table, last = False, None
                 continue
             match = _DATE_START.match(line)
             rest = line[match.end() :] if match else line
@@ -310,6 +348,10 @@ _PERIOD_ENDING = re.compile(
     r"period\s*ending\s*:?\s*([A-Za-z]{3,9}\.?\s?\d{1,2},?\s?\d{4}|\d{1,2}/\d{1,2}/\d{4})", re.I
 )
 # A bank account number with its dashes ("#37101988-088", "10-70908", "123-456-789").
+# "MAY 30/25 - JUN 30/25" (TD: two-digit years).
+_SLASH_YEAR_PERIOD = re.compile(
+    r"\b([A-Za-z]{3}\.?\s?\d{1,2})/(\d{2})\s*(?:to|-)\s*([A-Za-z]{3}\.?\s?\d{1,2})/(\d{2})\b"
+)
 _ACCOUNT = re.compile(
     r"account\s*(?:number|no\.?|#)\s*:?\s*#?(\d+(?:[ -]\d+){0,4})(?![\d,.])", re.I
 )
@@ -345,6 +387,9 @@ def read_summary(pages: Sequence[str], row_lines: set[str] | None = None) -> dic
         if match := _ACCOUNT.search(page):
             found["account_last4"] = re.sub(r"\D", "", match[1])[-4:]
             break
+    else:
+        if number := _account_in_table(pages):
+            found["account_last4"] = number[-4:]
     if general.get("period_start"):
         found["period_start"], found["period_end"] = general["period_start"], general["period_end"]
     else:
@@ -355,7 +400,32 @@ def read_summary(pages: Sequence[str], row_lines: set[str] | None = None) -> dic
                     found["period_end"] = match[2]
                 if "period_end" not in found and (match := _PERIOD_ENDING.search(line)):
                     found["period_end"] = match[1]
+                if "period_end" not in found and (match := _SLASH_YEAR_PERIOD.search(line)):
+                    found["period_start"] = f"{match[1]}, 20{match[2]}"
+                    found["period_end"] = f"{match[3]}, 20{match[4]}"
     return found
+
+
+_ACCOUNT_HEADING = re.compile(r"account\s*(?:number|no\.?|#)(?!\s*:?\s*#?\d)", re.I)
+_DASHED_NUMBER = re.compile(r"(?<![\d/-])\d{2,6}-\d{4,}(?![\d/-])")
+
+
+def _account_in_table(pages: Sequence[str]) -> str | None:
+    """The account number printed under an "Account No." heading (TD prints it in a box):
+    "Branch No. Account No. MAY 30/25 - JUN 30/25", then a few lines below, before the
+    transaction list, "1868 1868-5227405 EVERY DAY B". Only a dashed number counts, so a
+    branch or page number is not taken."""
+    for page in pages:
+        lines = page.splitlines()
+        for index, line in enumerate(lines):
+            if not _ACCOUNT_HEADING.search(line):
+                continue
+            for below in lines[index + 1 : index + 5]:
+                if _is_header(below):
+                    break
+                if match := _DASHED_NUMBER.search(below):
+                    return re.sub(r"\D", "", match[0])
+    return None
 
 
 def to_date(value: str | None, reference: dt.date | None) -> dt.date | None:
@@ -457,7 +527,19 @@ def _decide(rows: list[BankRow], indexes: list[int], change: Decimal) -> bool:
     if any(rows[i].amount is None for i in indexes):
         return False
     if len(live) > MAX_GROUP:
-        return False
+        # Too many rows to try every split (TD prints a balance once a day). The printed
+        # columns are accepted when they add up to the balances exactly.
+        if any(rows[i].column is None for i in live):
+            return False
+        moved = sum(
+            ((rows[i].amount or ZERO) * (1 if rows[i].column == "credit" else -1) for i in live),
+            ZERO,
+        )
+        if moved != change:
+            return False
+        for i in live:
+            rows[i].direction, rows[i].decided_by = rows[i].column, "column"
+        return True
     amounts = [rows[i].amount or ZERO for i in live]
     splits = _splits(amounts, change)
     if not splits:
@@ -809,7 +891,8 @@ def text_lines_of_rows(pages: Sequence[str]) -> set[str]:
     found = set()
     for page in pages:
         for line in page.splitlines():
-            if _DATE_START.match(line.strip()) and _trailing(line)[1]:
+            text = _date_last(line.strip())
+            if _DATE_START.match(text) and _trailing(text)[1]:
                 found.add(line.strip())
     return found
 

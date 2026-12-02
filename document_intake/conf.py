@@ -62,6 +62,31 @@ DEFAULTS: dict[str, Any] = {
     # BANK_MODEL_BY_PAGE False keeps the older single request for the whole statement.
     "BANK_ROWS_FROM_TEXT": True,
     "BANK_MODEL_BY_PAGE": True,
+    # Bank statements whose lines the text reader does not recognise: rows read from where
+    # each amount sits under the column headings below (``bank_layout``). Used only when the
+    # text reading is not complete, and kept only when the same checks find it better.
+    "BANK_ROWS_FROM_POSITIONS": True,
+    # Words in a column heading, per column. A bank's own wording goes here, not in code.
+    # A heading line needs a balance column and a withdrawal and a deposit (or an amount) one.
+    "BANK_COLUMN_HEADINGS": {
+        "balance": ["balance"],
+        "debit": [
+            "withdrawals",
+            "withdrawal",
+            "withdrawn",
+            "debits",
+            "debit",
+            "debited",
+            "cheques",
+            "cheque",
+            "charges",
+            "payments",
+        ],
+        "credit": ["deposits", "deposit", "credits", "credit", "credited", "receipts"],
+        "amount": ["amount", "amounts"],
+        "date": ["date"],
+        "description": ["description", "details", "particulars", "transaction", "transactions"],
+    },
     "OCR_ENABLED": True,
     "OCR_COMMAND": "tesseract",
     "OCR_LANGUAGES": "eng",
@@ -142,7 +167,7 @@ DEFAULTS: dict[str, Any] = {
         ("BMO Bank of Montreal", r"\bBMO\b|Bank\s*of\s*Montreal"),
         ("RBC Royal Bank", r"Royal\s*Bank\s*of\s*Canada|\bRBC\b"),
         ("CIBC", r"\bCIBC\b"),
-        ("TD Canada Trust", r"TD\s*Canada\s*Trust|\bTD\s*Bank\b"),
+        ("TD Canada Trust", r"TD\s*Canada\s*Trust|\bTD\s*Bank\b|Toronto\s*-?\s*Dominion"),
         ("Scotiabank", r"Scotiabank|Bank\s*of\s*Nova\s*Scotia"),
         ("National Bank", r"National\s*Bank\s*of\s*Canada|Banque\s*Nationale"),
         ("Desjardins", r"Desjardins"),

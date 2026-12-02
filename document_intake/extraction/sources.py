@@ -100,6 +100,32 @@ def read_pdf_text(fp: io.BytesIO) -> PdfText:
     return PdfText(page_count=page_count, pages=tuple(pages))
 
 
+CHAR_KEYS = ("text", "x0", "x1", "top", "bottom")
+
+
+def read_pdf_chars(data: bytes) -> list[list[dict[str, Any]]]:
+    """Every page's characters with their position (pdfplumber ``page.chars``), for readers
+    that place amounts by column. Only text and coordinates are kept.
+
+    Raises:
+        DocumentTooLarge: more pages than MAX_PAGES.
+        ExtractionError: encrypted or unreadable PDF.
+    """
+    try:
+        with pdfplumber.open(io.BytesIO(data)) as pdf:
+            if len(pdf.pages) > intake_settings.MAX_PAGES:
+                raise DocumentTooLarge(
+                    f"The PDF has {len(pdf.pages)} pages; the limit is {intake_settings.MAX_PAGES}."
+                )
+            return [
+                [{key: char[key] for key in CHAR_KEYS} for char in page.chars] for page in pdf.pages
+            ]
+    except DocumentTooLarge:
+        raise
+    except Exception as exc:
+        raise ExtractionError("The PDF is encrypted or cannot be read.") from exc
+
+
 def ocr_page(png: bytes) -> str:
     """Text of one page image, read by Tesseract. Raises OSError / SubprocessError."""
     command = [
