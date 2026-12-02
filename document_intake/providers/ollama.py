@@ -139,6 +139,13 @@ class OllamaProvider(ExtractionProvider):
         if response.status_code == 404:
             # Ollama answers 404 when the model is not pulled: a config error, not retryable.
             raise ExtractionError(f"Model '{payload['model']}' is not available on Ollama.")
+        if response.status_code >= 500 and "out of memory" in response.text.lower():
+            # The GPU cannot hold the request (a page image too large for the vision model).
+            # Asking again gives the same crash, so this is not retried.
+            raise ExtractionError(
+                "The model ran out of GPU memory. Lower INTAKE_MAX_IMAGE_EDGE_PX (page image "
+                "size) or OLLAMA_NUM_CTX in .env, then choose Reprocess."
+            )
         if response.status_code >= 500:
             raise ProviderUnavailable(f"Ollama returned HTTP {response.status_code}.")
         if response.status_code >= 400:

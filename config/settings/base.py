@@ -199,6 +199,9 @@ for _key, _var in (
     ("MAX_PAGES", "INTAKE_MAX_PAGES"),
     ("MAX_VISION_PAGES", "INTAKE_MAX_VISION_PAGES"),
     ("MAX_TEXT_CHARS", "INTAKE_MAX_TEXT_CHARS"),
+    # Page images for the vision model: their size decides the GPU memory it needs.
+    ("RENDER_DPI", "INTAKE_RENDER_DPI"),
+    ("MAX_IMAGE_EDGE_PX", "INTAKE_MAX_IMAGE_EDGE_PX"),
 ):
     if env.str(_var, default=""):
         DOCUMENT_INTAKE[_key] = env.int(_var)

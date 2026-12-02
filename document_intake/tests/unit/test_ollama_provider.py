@@ -204,6 +204,20 @@ def test_list_models() -> None:
     assert provider.list_models() == ["a:latest", "b:7b"]
 
 
+def test_out_of_gpu_memory_is_not_retried() -> None:
+    calls = []
+
+    def crash(r: httpx.Request) -> httpx.Response:
+        calls.append(r)
+        return httpx.Response(500, json={"error": "cudaMalloc failed: out of memory"})
+
+    provider, _ = make_provider(crash)
+    with pytest.raises(ExtractionError, match="INTAKE_MAX_IMAGE_EDGE_PX") as info:
+        provider.complete_json(request())
+    assert not isinstance(info.value, ProviderUnavailable)
+    assert len(calls) == 1
+
+
 def test_list_models_unreachable() -> None:
     provider, _ = make_provider(lambda r: httpx.Response(500))
     with pytest.raises(ProviderUnavailable):

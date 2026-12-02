@@ -25,5 +25,11 @@ DOCUMENT_INTAKE = {
     "OLLAMA_RETRY_BACKOFF_SECONDS": 0,
 }
 # Tests use the app's own size limits, whatever a developer's .env sets (INTAKE_MAX_PAGES...).
-for _key in ("MAX_PAGES", "MAX_VISION_PAGES", "MAX_TEXT_CHARS"):
+for _key in (
+    "MAX_PAGES",
+    "MAX_VISION_PAGES",
+    "MAX_TEXT_CHARS",
+    "RENDER_DPI",
+    "MAX_IMAGE_EDGE_PX",
+):
     DOCUMENT_INTAKE.pop(_key, None)
