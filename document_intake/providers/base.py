@@ -36,6 +36,9 @@ class ModelResponse:
     model_name: str
     duration_ms: int
     raw_content: str = field(repr=False, default="")
+    # Token counts when the engine reports them (Ollama: prompt_eval_count, eval_count).
+    prompt_tokens: int | None = None
+    output_tokens: int | None = None
 
 
 class ExtractionProvider(abc.ABC):

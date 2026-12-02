@@ -1,0 +1,105 @@
+# Statement extraction: Python first, Qwen only where it helps
+
+Bank and credit card statements are read by pdfplumber and Python. The configured Qwen
+model (Ollama, `OLLAMA_TEXT_MODEL` / `OLLAMA_VISION_MODEL`) is asked only when a measurable
+check fails, only for the pages the problem is on, and its answer goes through the same
+Python checks. No other AI provider is used, and the provider interface is unchanged.
+
+## Workflow
+
+```
+Upload ─> Celery task ─> route (PDF text layer? scan?) ─> document type
+                │
+   digital PDF  ├─> pdfplumber text ─> Python rows, summary, balances ─> quality checks
+                │                                                          │
+                │         reliable (SUCCESS / AMBIGUOUS) ──────────────────┤
+                │         a check failed (PARTIAL / FAILED) ─> Qwen reads  │
+                │              only those pages ─> same Python rules ─> kept only if
+                │              better on the same checks; else the PDF text stays
+                │                                                          │
+   scan / photo ├─> Qwen vision, one page per request; Tesseract OCR as a  │
+                │   second, independent reading (OCR_ENABLED)              │
+                v                                                          v
+        Python financial validation (Decimal) ─> review page; a person approves every result
+```
+
+Every result records how it was read in `structured_data["extraction"]`:
+
+| Key | Meaning |
+|---|---|
+| `primary` | `pdf_text`, `model_pages` (text layout code does not read) or `vision` (scan) |
+| `quality` | final status, problems (code, message, pages) and facts |
+| `primary_quality` | the PDF text reading's own status, before any fallback |
+| `fallback` | `used`, `reasons` (problem codes), `pages`, `outcome` (`used`, `kept_text`, `failed`), `error` (exception type only) |
+| `model_calls` | purpose (`page`, `summary`, `missed_rows`, `fallback_page`), page, duration, model, prompt and output tokens when Ollama reports them |
+
+When the fallback ran, `structured_data["readings"]` keeps both readings (the PDF text's
+and the model's pages) and `structured_data["differences"]` lists, per page, rows and
+amounts found by only one of them. Nothing is overwritten silently. Logs carry codes, page
+numbers and counts, never statement content.
+
+## Quality statuses
+
+Measured, not estimated:
+
+| Status | When |
+|---|---|
+| `extraction_success` | rows found, every row dated and with an amount, opening and closing balance found, every stretch between printed balances adds up, opening + rows = closing |
+| `extraction_ambiguous` | complete and adds up, but some rows could be a withdrawal or a deposit (the same amount out and back in between two balances) |
+| `extraction_partial` | rows without a date or amount, lines with amounts not understood, a stretch that does not add up, closing balance off, a balance not found, repeated rows |
+| `extraction_failed` | no transaction rows |
+
+Card statements: rows found, the text's transaction line count matches, no printed row left
+unread, previous and new balance found. Their full checks (purchases, payments, per-card
+totals) stay on the review page (`services/card_statement.py`).
+
+## When Qwen is asked
+
+| Situation | Qwen? |
+|---|---|
+| Digital PDF, every check passes | No |
+| Digital PDF, summary labels missing (no balance or period labels) | Once, page 1, summary only |
+| Digital PDF, lines not understood / stretch not adding up / rows without date or amount on page N | Page N only (`fallback_page`) |
+| Closing balance off and no row-level problem narrows it | Pages with rows |
+| Debit/credit ambiguous only | No: Qwen reads the same text and cannot see columns; rows are flagged for the reviewer |
+| Repeated rows | No: flagged for the reviewer |
+| Row layout code does not recognise | Yes, page by page (`row_layout_not_recognised`) |
+| Scan or photo | Yes, vision, page by page; OCR checks its numbers |
+
+A balance mismatch is first worked through in Python: each stretch between printed balances
+is solved for the split into withdrawals and deposits, copied balances are dropped, and
+printed totals and counts are compared. Only rows Python still cannot explain go to Qwen.
+
+If Qwen times out, is unreachable or returns invalid JSON (after one retry) during a
+fallback, the PDF text reading is stored, the outcome is `failed`, and the review page says
+which pages to check. The document does not fail.
+
+## Review page issues
+
+- `extraction_fallback`: pages Qwen read (or whose Qwen reading was not better), and why.
+- `extraction_fallback_failed`: Qwen could not be asked; only the PDF text was used.
+- `extraction_lines_not_understood`, `extraction_duplicate_rows`: gaps no other check reports.
+
+Balance, running balance, printed totals, row and per-card checks are unchanged.
+
+## Files
+
+| File | Role |
+|---|---|
+| `extraction/quality.py` | quality statuses, problems, extraction record (pure Python) |
+| `extraction/bank_processor.py` | bank rows from text, page merge, balance settlement |
+| `services/bank_extraction.py` | text first, page-specific fallback, both readings kept |
+| `services/card_extraction.py` | records how a card statement was read |
+| `services/model_calls.py` | records each Qwen call (purpose, page, time, tokens) |
+| `providers/ollama.py` | passes Ollama's token counts on (`prompt_eval_count`, `eval_count`) |
+| `services/validation.py` | review page issues from the record |
+
+## Risks and limits
+
+- Rows the balances cannot tell apart (equal amounts in and out) need a person; a later
+  step could send only those pages' images to the vision model to read the columns.
+- A text layout no rule recognises still goes to Qwen for every page with amounts.
+- Scans depend on the vision model and OCR quality; they are always reviewed.
+- OCR is on by default because scans are already processed in production
+  (`OCR_ENABLED`, `OCR_COMMAND`); set `OCR_ENABLED: False` to turn it off.
+- No extraction is 100% accurate: every result goes to a person for approval.

@@ -16,7 +16,7 @@ from pydantic import ValidationError
 
 from document_intake.conf import intake_settings
 from document_intake.exceptions import MalformedModelOutput
-from document_intake.extraction import parsing, prompts, schemas
+from document_intake.extraction import parsing, prompts, quality, schemas
 from document_intake.extraction import statement_processor as processor
 from document_intake.models import DocType
 from document_intake.providers.base import ExtractionProvider, ModelRequest
@@ -46,9 +46,32 @@ def _ask(
 
 
 def extract_card_statement(
-    provider: ExtractionProvider, prepared: PreparedInput
+    provider: ExtractionProvider,
+    prepared: PreparedInput,
+    record: quality.ExtractionRecord | None = None,
 ) -> tuple[dict[str, Any], str]:
-    """(merged statement data, model name)."""
+    """(merged statement data, model name), with how it was read in ``data["extraction"]``."""
+    record = record or quality.ExtractionRecord(primary="pdf_text")
+    data, model = _extract(provider, prepared, record)
+    record.quality = quality.assess_card(
+        data,
+        None if prepared.vision else processor.count_rows(processor.split_pages(prepared.text)),
+    )
+    data["extraction"] = record.as_dict()
+    logger.info(
+        "card statement read",
+        extra={
+            "primary": record.primary,
+            "quality": record.quality.status.value,
+            "model_calls": len(record.calls),
+        },
+    )
+    return data, model
+
+
+def _extract(
+    provider: ExtractionProvider, prepared: PreparedInput, record: quality.ExtractionRecord
+) -> tuple[dict[str, Any], str]:
     system = prompts.card_system_prompt(str(intake_settings.DEFAULT_CURRENCY))
     task = prompts.TASK_PROMPTS[DocType.CREDIT_CARD_STATEMENT]
     schema = schemas.SCHEMA_FOR_TYPE[DocType.CREDIT_CARD_STATEMENT]
@@ -57,7 +80,11 @@ def extract_card_statement(
     if not prepared.vision and intake_settings.CARD_ROWS_FROM_TEXT:
         rows = processor.rows_from_text(pages)
         if rows:
+            record.primary = "pdf_text"
             return _from_text(provider, prepared, pages, rows, system, schema)
+        # The row layout is not one code reads: the model copies the pages with rows.
+        record.fallback_reasons = ["row_layout_not_recognised"]
+    record.primary = "vision" if prepared.vision else "model_pages"
 
     requests: list[tuple[int, ModelRequest]] = []
     if prepared.vision:

@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import datetime as dt
 import re
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal
 from itertools import combinations
@@ -87,6 +87,8 @@ class BankRow:
     unsure: bool = False
     not_in_text: bool = False
     balance_ignored: bool = False
+    unbalanced: bool = False  # in a stretch no split of the rows explains
+    source: Literal["text", "model"] = "text"
 
 
 @dataclass
@@ -97,6 +99,7 @@ class Anchor:
     balance: Decimal
     position: int  # index of the next transaction row
     date: str | None = None  # as printed
+    page: int | None = None
 
 
 @dataclass
@@ -104,6 +107,8 @@ class ReadStatement:
     rows: list[BankRow]
     anchors: list[Anchor] = field(default_factory=list)
     summary: dict[str, Any] = field(default_factory=dict)
+    # Per page: lines inside the transaction list with amounts that were not understood.
+    unread: dict[int, int] = field(default_factory=dict)
 
 
 _OPENING = re.compile(
@@ -179,7 +184,7 @@ def _row_from_slots(
             if re.search("forward", description, re.I)
             else "opening"
         )
-        return Anchor(kind, numbers[-1], 0, date)
+        return Anchor(kind, numbers[-1], 0, date, page)
     column: Direction | None = None
     amount: Decimal | None
     balance: Decimal | None = None
@@ -215,6 +220,7 @@ def rows_from_text(pages: Sequence[str]) -> ReadStatement | None:
     anchors: list[Anchor] = []
     undated_single: list[BankRow] = []
     totals: dict[str, Decimal] = {}
+    unread: dict[int, int] = {}
     for number, page in enumerate(pages, 1):
         in_table = False
         last: BankRow | None = None
@@ -254,6 +260,7 @@ def rows_from_text(pages: Sequence[str]) -> ReadStatement | None:
                 continue
             item = _row_from_slots(match[1] if match else None, description, slots, number)
             if item is None:
+                unread[number] = unread.get(number, 0) + 1
                 last = None
                 continue
             if isinstance(item, Anchor):
@@ -284,7 +291,7 @@ def rows_from_text(pages: Sequence[str]) -> ReadStatement | None:
         rows = [row for row in rows if not any(row is other for other in undated_single)]
         for anchor in anchors:
             anchor.position = min(anchor.position, len(rows))
-    return ReadStatement(rows, anchors, dict(totals))
+    return ReadStatement(rows, anchors, dict(totals), unread)
 
 
 # ------------------------------------------------------------------- summary
@@ -482,6 +489,8 @@ def settle(
     rows: list[BankRow], anchors: Sequence[Anchor], opening: Decimal | None, closing: Decimal | None
 ) -> Settlement:
     """Set each row's direction from the balances printed around it."""
+    for row in rows:  # a statement can be settled again after pages were read anew
+        row.direction, row.decided_by, row.unsure, row.unbalanced = None, "", False, False
     result = Settlement()
     starts = {anchor.position: anchor.balance for anchor in anchors if anchor.kind != "closing"}
     start = opening
@@ -495,6 +504,8 @@ def settle(
                 result.by_balance += 1
             else:
                 result.unbalanced += 1
+                for i in group:
+                    rows[i].unbalanced = True
         group = []
 
     for i, row in enumerate(rows):
@@ -557,7 +568,7 @@ def drop_copied_balances(rows: Sequence[BankRow], opening: Decimal | None) -> No
         moved = moved or bool(row.amount)
         if row.balance is None:
             continue
-        if previous is not None and row.balance == previous and moved:
+        if row.source == "model" and previous is not None and row.balance == previous and moved:
             row.balance, row.balance_ignored = None, True
             continue
         previous, moved = row.balance, False
@@ -585,7 +596,7 @@ def rows_from_pages(answers: Sequence[tuple[int, BankPage]]) -> ReadStatement:
                         else "opening"
                     )
                     anchors.append(
-                        Anchor(kind, balance, len(rows), (item.date or "").strip() or None)
+                        Anchor(kind, balance, len(rows), (item.date or "").strip() or None, number)
                     )
                     continue
                 if _TOTALS.search(description) or not description:
@@ -607,9 +618,48 @@ def rows_from_pages(answers: Sequence[tuple[int, BankPage]]) -> ReadStatement:
                 balance,
                 number,
                 column,
+                source="model",
             )
             rows.append(row)
     return ReadStatement(rows, anchors)
+
+
+def replace_pages(text: ReadStatement, model: ReadStatement, pages: Iterable[int]) -> ReadStatement:
+    """The text reading with the given pages taken from the model's reading instead.
+
+    Balance lines go with their page, so each page brings its own balance forward. The
+    text's summary wins; the model's fills what the text does not label.
+    """
+    chosen = set(pages)
+
+    def by_page(statement: ReadStatement) -> dict[int, tuple[list[BankRow], list[Anchor]]]:
+        found: dict[int, tuple[list[BankRow], list[Anchor]]] = {}
+        first: dict[int, int] = {}
+        for index, row in enumerate(statement.rows):
+            number = row.page or 0
+            first.setdefault(number, index)
+            found.setdefault(number, ([], []))[0].append(row)
+        for anchor in statement.anchors:
+            number = anchor.page or 0
+            local = anchor.position - first.get(number, anchor.position)
+            found.setdefault(number, ([], []))[1].append(
+                Anchor(anchor.kind, anchor.balance, max(local, 0), anchor.date, anchor.page)
+            )
+        return found
+
+    from_text, from_model = by_page(text), by_page(model)
+    rows: list[BankRow] = []
+    anchors: list[Anchor] = []
+    for number in sorted(set(from_text) | set(from_model)):
+        source = from_model if number in chosen else from_text
+        page_rows, page_anchors = source.get(number, ([], []))
+        base = len(rows)
+        anchors += [
+            Anchor(a.kind, a.balance, base + a.position, a.date, a.page) for a in page_anchors
+        ]
+        rows += page_rows
+    unread = {page: count for page, count in text.unread.items() if page not in chosen}
+    return ReadStatement(rows, anchors, {**model.summary, **text.summary}, unread)
 
 
 def _printed(value: str | None) -> Decimal | None:
@@ -684,7 +734,7 @@ def build_data(
     rows = statement.rows
     opening, closing = choose_balances(statement, summary)
     if not from_text:
-        drop_copied_balances(rows, opening)
+        drop_copied_balances(rows, opening)  # only rows the model copied are touched
     settlement = settle(rows, statement.anchors, opening, closing)
     for row in rows:
         # An amount the printed balances confirm is proven; the others are looked up in the
@@ -718,6 +768,8 @@ def build_data(
                 "decided_by": row.decided_by,
                 "direction_unsure": row.unsure,
                 "not_in_text": row.not_in_text,
+                "unbalanced": row.unbalanced,
+                "source": row.source,
             }
         )
     totals = {

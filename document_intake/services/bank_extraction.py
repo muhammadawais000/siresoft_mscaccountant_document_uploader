@@ -14,17 +14,18 @@ from typing import TYPE_CHECKING, Any
 from pydantic import ValidationError
 
 from document_intake.conf import intake_settings
-from document_intake.exceptions import MalformedModelOutput
+from document_intake.exceptions import ExtractionError, MalformedModelOutput
 from document_intake.extraction import bank_processor as bank
-from document_intake.extraction import prompts, schemas
+from document_intake.extraction import prompts, quality, schemas
 from document_intake.extraction import statement_processor as card
 from document_intake.providers.base import ExtractionProvider, ModelRequest
+
+from .model_calls import RecordingProvider
 
 if TYPE_CHECKING:
     from .extraction import PreparedInput
 
 logger = logging.getLogger(__name__)
-ZERO = Decimal("0.00")
 
 ATTEMPTS = 2  # the first call plus one retry
 TEXT_MODEL_NAME = "pdf-text"
@@ -46,40 +47,251 @@ def _ask(
     raise MalformedModelOutput(f"Page {page}: the model output does not match the schema.")
 
 
+# Problems the model can help with: rows or lines the text reading could not make sense of.
+# Ambiguous directions and repeated rows go to a person instead: the model reads the same
+# text and cannot see the columns either.
+FALLBACK_PROBLEMS = frozenset(
+    {
+        "no_rows",
+        "lines_not_understood",
+        "rows_do_not_add_up",
+        "closing_mismatch",
+        "rows_without_amount",
+        "rows_without_date",
+        "balance_missing",
+    }
+)
+
+
+PAGE_PROBLEMS = frozenset(
+    {"lines_not_understood", "rows_do_not_add_up", "rows_without_amount", "rows_without_date"}
+)
+
+
+class _Pages:
+    """The model's copy of a page, asked at most once per page and extraction."""
+
+    def __init__(
+        self, provider: ExtractionProvider, prepared: PreparedInput, pages: list[str]
+    ) -> None:
+        self.provider, self.prepared, self.pages = provider, prepared, pages
+        self.answers: dict[int, bank.BankPage] = {}
+        self.model = ""
+
+    def numbers(self) -> list[int]:
+        """Pages worth sending: for a scan every page with a number on it (by OCR, when OCR
+        read every page), for a PDF every page with an amount."""
+        if self.prepared.vision:
+            count = len(self.prepared.images)
+            ocr = self.pages if len(self.pages) == count else None
+            return [
+                n
+                for n in range(1, count + 1)
+                if ocr is None or n == 1 or any(c.isdigit() for c in ocr[n - 1])
+            ]
+        return [n for n, page in enumerate(self.pages, 1) if card.needs_model(page, n)]
+
+    def ask(self, numbers: list[int]) -> list[tuple[int, bank.BankPage]]:
+        for number in numbers:
+            if number not in self.answers:
+                self.answers[number], self.model = _ask(
+                    self.provider, self._request(number), number
+                )
+        return [(number, self.answers[number]) for number in numbers]
+
+    def _request(self, number: int) -> ModelRequest:
+        system = _system()
+        if self.prepared.vision:
+            count = len(self.prepared.images)
+            user = prompts.image_user_prompt(prompts.bank_page_prompt(number, count), 1)
+            image = self.prepared.images[number - 1]
+            return ModelRequest(
+                system, user, schemas.BANK_PAGE_SCHEMA, images=(image,), vision=True
+            )
+        user = prompts.bank_page_prompt(number, len(self.pages))
+        return ModelRequest(
+            system, prompts.text_user_prompt(user, self.pages[number - 1]), schemas.BANK_PAGE_SCHEMA
+        )
+
+
 def extract_bank_statement(
-    provider: ExtractionProvider, prepared: PreparedInput
+    provider: ExtractionProvider,
+    prepared: PreparedInput,
+    record: quality.ExtractionRecord | None = None,
 ) -> tuple[dict[str, Any], str] | None:
-    """(statement data, model name), or None to use the older single request."""
+    """(statement data, model name), or None to use the older single request.
+
+    Digital PDFs: the text is read by code first. The model is asked only when a measurable
+    check fails, only for the pages the problem is on, and its reading is kept only if the
+    same checks find it better. Scans and layouts code does not recognise: the model copies
+    each page. Either way code decides withdrawals and deposits, and the result records how
+    it was read (``structured_data["extraction"]``).
+    """
+    record = record or quality.ExtractionRecord(primary="pdf_text")
     pages = card.split_pages(prepared.checking_text)
+    reader = _Pages(provider, prepared, pages)
     if not prepared.vision and intake_settings.BANK_ROWS_FROM_TEXT:
         statement = bank.rows_from_text(pages)
         if statement is not None:
-            found = _from_text(provider, prepared, pages, statement)
-            if _misses(found[0]) == 0 or not intake_settings.BANK_MODEL_BY_PAGE:
-                return found
-            # A layout code reads only in part: let the model copy the pages too, and keep
-            # whichever reading the printed balances explain better.
-            logger.info("bank text rows do not add up; asking the model")
-            other = _by_page(provider, prepared, pages)
-            return other if _misses(other[0]) < _misses(found[0]) else found
+            return _text_first(reader, statement, record)
+        record.fallback_reasons = ["row_layout_not_recognised"]
     if not intake_settings.BANK_MODEL_BY_PAGE:
         return None
-    return _by_page(provider, prepared, pages)
+    record.primary = "vision" if prepared.vision else "model_pages"
+    data = _by_page(reader)
+    record.quality = quality.assess_bank(data)
+    return _finish(data, reader.model, record)
 
 
-def _misses(data: dict[str, Any]) -> int:
-    """How badly a reading fits its own balances: stretches that do not add up, plus one
-    when opening + deposits - withdrawals is not the closing balance (or either is missing)."""
-    info = data["bank"]
-    misses = int(info["stretches_unbalanced"])
-    opening, closing = bank.amount(data["opening_balance"]), bank.amount(data["closing_balance"])
-    if opening is None or closing is None:
-        return misses + 1
-    moves = sum(
-        (bank.amount(t["credit"]) or ZERO) - (bank.amount(t["debit"]) or ZERO)
-        for t in data["transactions"]
+def _finish(
+    data: dict[str, Any], model: str, record: quality.ExtractionRecord
+) -> tuple[dict[str, Any], str]:
+    data["extraction"] = record.as_dict()
+    if record.quality is not None:
+        logger.info(
+            "bank statement read",
+            extra={
+                "primary": record.primary,
+                "quality": record.quality.status.value,
+                "fallback": record.fallback_outcome,
+                "fallback_pages": record.fallback_pages,
+                "model_calls": len(record.calls),
+            },
+        )
+    return data, model
+
+
+_ORDER = [
+    quality.Quality.SUCCESS,
+    quality.Quality.AMBIGUOUS,
+    quality.Quality.PARTIAL,
+    quality.Quality.FAILED,
+]
+
+
+def _better(
+    other: quality.QualityReport,
+    other_data: dict[str, Any],
+    report: quality.QualityReport,
+    data: dict[str, Any],
+) -> bool:
+    """The model's reading wins only on evidence: a better status, or the same status with
+    more rows proven by the printed balances. Fewer problems alone is not enough: a reading
+    that leaves rows out has fewer of them."""
+    a, b = _ORDER.index(other.status), _ORDER.index(report.status)
+    if a != b:
+        return a < b
+    return _proven(other_data) > _proven(data)
+
+
+def _proven(data: dict[str, Any]) -> int:
+    return sum(1 for row in data["transactions"] if row.get("decided_by") == "balance")
+
+
+def _text_first(
+    reader: _Pages, statement: bank.ReadStatement, record: quality.ExtractionRecord
+) -> tuple[dict[str, Any], str]:
+    data, model = _from_text(reader, statement, record)
+    report = quality.assess_bank(data, statement.unread)
+    record.primary, record.primary_quality, record.quality = "pdf_text", report, report
+    reasons = [p for p in report.problems if p.code in FALLBACK_PROBLEMS]
+    if not reasons or not intake_settings.BANK_MODEL_BY_PAGE:
+        return _finish(data, model, record)
+
+    # Pages a row-level problem points at; a statement-wide one (closing balance off, a
+    # balance not found) sends every page with rows only when nothing narrows it down.
+    numbers = sorted({page for p in reasons if p.code in PAGE_PROBLEMS for page in p.pages})
+    numbers = numbers or sorted({page for p in reasons for page in p.pages}) or reader.numbers()
+    numbers = [n for n in numbers if 1 <= n <= len(reader.pages)]
+    record.fallback_reasons = [p.code for p in reasons]
+    record.fallback_pages = numbers
+    logger.info(
+        "bank text reading incomplete; asking the model",
+        extra={"reasons": record.fallback_reasons, "pages": numbers},
     )
-    return misses + (opening + moves != closing)
+    provider = reader.provider
+    try:
+        if isinstance(provider, RecordingProvider):
+            with provider.purpose("fallback_page"):
+                answers = reader.ask(numbers)
+        else:
+            answers = reader.ask(numbers)
+    except ExtractionError as exc:
+        # The text reading stands; the problems it has go to the reviewer.
+        record.fallback_outcome, record.fallback_error = "failed", type(exc).__name__
+        logger.warning("model fallback failed", extra={"error": type(exc).__name__})
+        return _finish(data, model, record)
+
+    merged = bank.replace_pages(statement, bank.rows_from_pages(answers), numbers)
+    summary = dict(data.get("summary_read") or {})
+    for key, value in bank.model_summary(answers).items():
+        if not summary.get(key):
+            summary[key] = value
+    other = bank.build_data(
+        merged, summary, in_text=bank.text_amounts(reader.prepared.text), from_text=False
+    )
+    other["bank"]["rows_from_text"] = True  # still a digital PDF: its totals are printed text
+    other_report = quality.assess_bank(other, merged.unread)
+    readings = {
+        "pdf_text": _compact(data, report),
+        "model_pages": _compact(other, other_report, numbers),
+    }
+    differences = _differences(data, other, numbers)
+    if _better(other_report, other, report, data):
+        record.fallback_outcome, record.quality = "used", other_report
+        chosen, model = other, reader.model
+    else:
+        record.fallback_outcome = "kept_text"
+        chosen = data
+    chosen["readings"], chosen["differences"] = readings, differences
+    return _finish(chosen, model, record)
+
+
+def _compact(
+    data: dict[str, Any], report: quality.QualityReport, pages: list[int] | None = None
+) -> dict[str, Any]:
+    """One reading, kept next to the chosen one so nothing is silently overwritten."""
+    keys = ("date", "description", "debit", "credit", "balance", "page")
+    rows = [
+        {key: row.get(key) for key in keys}
+        for row in data["transactions"]
+        if pages is None or row.get("page") in pages
+    ]
+    return {
+        "opening_balance": data["opening_balance"],
+        "closing_balance": data["closing_balance"],
+        "transactions": rows,
+        "quality": report.as_dict(),
+    }
+
+
+def _differences(
+    text: dict[str, Any], model: dict[str, Any], pages: list[int]
+) -> list[dict[str, Any]]:
+    """Per page sent to the model: rows and amounts in one reading but not the other."""
+    found = []
+    for number in pages:
+
+        def amounts(data: dict[str, Any], number: int = number) -> list[str]:
+            return sorted(
+                str(row.get("debit") or row.get("credit"))
+                for row in data["transactions"]
+                if row.get("page") == number
+            )
+
+        a, b = amounts(text), amounts(model)
+        only_text = [x for x in a if x not in b or a.count(x) > b.count(x)]
+        only_model = [x for x in b if x not in a or b.count(x) > a.count(x)]
+        found.append(
+            {
+                "page": number,
+                "rows_text": len(a),
+                "rows_model": len(b),
+                "only_in_text": sorted(set(only_text)),
+                "only_in_model": sorted(set(only_model)),
+            }
+        )
+    return found
 
 
 def _system() -> str:
@@ -95,73 +307,41 @@ def _general(summary: dict[str, Any], text: str) -> None:
 
 
 def _from_text(
-    provider: ExtractionProvider,
-    prepared: PreparedInput,
-    pages: list[str],
-    statement: bank.ReadStatement,
+    reader: _Pages, statement: bank.ReadStatement, record: quality.ExtractionRecord
 ) -> tuple[dict[str, Any], str]:
+    pages = reader.pages
     summary = bank.read_summary(pages, bank.text_lines_of_rows(pages))
     for key, value in statement.summary.items():
         summary.setdefault(key, value)
-    _general(summary, prepared.text)
+    _general(summary, reader.prepared.text)
     model = TEXT_MODEL_NAME
     opening, closing = bank.choose_balances(statement, summary)
     _, end = bank.period_dates(summary)
     if (opening is None or closing is None or end is None) and intake_settings.BANK_MODEL_BY_PAGE:
         # Asked once, for what the text does not label; the text's own values still win.
-        request = ModelRequest(
-            _system(),
-            prompts.text_user_prompt(prompts.bank_page_prompt(1, len(pages)), pages[0]),
-            schemas.BANK_PAGE_SCHEMA,
-        )
-        answer, model = _ask(provider, request, 1)
-        for key, value in bank.model_summary([(1, answer)]).items():
-            if not summary.get(key):
-                summary[key] = value
+        try:
+            ((_, answer),) = reader.ask([1])
+        except ExtractionError as exc:
+            record.fallback_error = type(exc).__name__
+            logger.warning("summary request failed", extra={"error": type(exc).__name__})
+        else:
+            model = reader.model
+            for key, value in bank.model_summary([(1, answer)]).items():
+                if not summary.get(key):
+                    summary[key] = value
     data = bank.build_data(statement, summary, in_text=None, from_text=True)
+    # What the text labels, kept so pages read again by the model merge into the same summary.
+    data["summary_read"] = {
+        key: str(value) if isinstance(value, Decimal) else value for key, value in summary.items()
+    }
     logger.info("bank statement read from text", extra={"rows": len(statement.rows)})
     return data, model
 
 
-def _by_page(
-    provider: ExtractionProvider, prepared: PreparedInput, pages: list[str]
-) -> tuple[dict[str, Any], str]:
-    system = _system()
-    requests: list[tuple[int, ModelRequest]] = []
-    if prepared.vision:
-        count = len(prepared.images)
-        ocr_pages = pages if len(pages) == count else None
-        for number, image in enumerate(prepared.images, 1):
-            if (
-                ocr_pages is not None
-                and number > 1
-                and not any(c.isdigit() for c in ocr_pages[number - 1])
-            ):
-                continue  # OCR found no number at all on this page
-            user = prompts.image_user_prompt(prompts.bank_page_prompt(number, count), 1)
-            requests.append(
-                (
-                    number,
-                    ModelRequest(
-                        system, user, schemas.BANK_PAGE_SCHEMA, images=(image,), vision=True
-                    ),
-                )
-            )
-    else:
-        for number, page in enumerate(pages, 1):
-            if not card.needs_model(page, number):
-                continue
-            user = prompts.text_user_prompt(prompts.bank_page_prompt(number, len(pages)), page)
-            requests.append((number, ModelRequest(system, user, schemas.BANK_PAGE_SCHEMA)))
-
-    answers: list[tuple[int, bank.BankPage]] = []
-    model = ""
-    for number, request in requests:
-        answer, model = _ask(provider, request, number)
-        answers.append((number, answer))
+def _by_page(reader: _Pages) -> dict[str, Any]:
+    answers = reader.ask(reader.numbers())
     statement = bank.rows_from_pages(answers)
     summary = bank.model_summary(answers)
-    _general(summary, prepared.checking_text)
-    in_text = bank.text_amounts(prepared.checking_text)
-    data = bank.build_data(statement, summary, in_text=in_text, from_text=False)
-    return data, model
+    _general(summary, reader.prepared.checking_text)
+    in_text = bank.text_amounts(reader.prepared.checking_text)
+    return bank.build_data(statement, summary, in_text=in_text, from_text=False)

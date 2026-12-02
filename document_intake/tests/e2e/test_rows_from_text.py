@@ -123,3 +123,36 @@ def test_unknown_row_layout_goes_to_the_model(auth_client, user) -> None:
     doc, provider = statement(user, text, PageProvider(copy.deepcopy(pages)))
     assert provider.asked == [1]
     assert api(auth_client, doc)["balance"]["calculated_closing"] == "15.00"
+
+
+def test_how_it_was_read_is_recorded(user) -> None:
+    doc, _ = statement(user, BMO_TEXT)
+    record = doc.latest_result().structured_data["extraction"]
+    assert record["primary"] == "pdf_text"
+    assert record["quality"]["status"] == "extraction_success"
+    assert record["model_calls"] == []
+    assert record["fallback"]["used"] is False
+
+
+def test_model_calls_are_recorded_with_their_reason(user) -> None:
+    text = [
+        ["Previous Balance $10.00", "New Balance $15.00", "Purchase at SHOP on 2026-01-05 5.00"]
+    ]
+    pages = {1: page([row("2026-01-05", None, "SHOP", "5.00")], statement_date="2026-01-10")}
+    doc, _ = statement(user, text, PageProvider(copy.deepcopy(pages)))
+    record = doc.latest_result().structured_data["extraction"]
+    assert record["primary"] == "model_pages"
+    assert record["fallback"]["reasons"] == ["row_layout_not_recognised"]
+    assert [(c["purpose"], c["page"]) for c in record["model_calls"]] == [("page", 1)]
+
+
+def test_summary_call_is_recorded_as_summary(user) -> None:
+    text = [
+        [x for x in lines if not x.startswith(("Previous Balance", "Equals"))]
+        for lines in AMEX_TEXT
+    ]
+    answer = page([], previous_balance="$300.00", new_balance="$147.00")
+    doc, _ = statement(user, text, NoModel(summary=answer))
+    record = doc.latest_result().structured_data["extraction"]
+    assert record["primary"] == "pdf_text"
+    assert [c["purpose"] for c in record["model_calls"]] == ["summary"]

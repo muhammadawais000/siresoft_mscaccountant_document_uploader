@@ -136,6 +136,79 @@ def bank_totals(data: Mapping[str, Any], lines: Sequence[LineInput]) -> list[Iss
     return [Issue("bank_totals_mismatch", severity, message) for message in problems]
 
 
+def _pages_text(pages: Sequence[int]) -> str:
+    numbers = [str(page) for page in pages]
+    if not numbers:
+        return "Some pages"
+    if len(numbers) == 1:
+        return f"Page {numbers[0]}"
+    return f"Pages {', '.join(numbers[:-1])} and {numbers[-1]}"
+
+
+# Problems that other checks do not already report on the review page.
+OWN_PROBLEMS = {
+    "lines_not_understood": "Some lines with amounts were not understood",
+    "duplicate_rows": "A row repeats the row before it, printed balance included",
+}
+
+
+def extraction_issues(data: Mapping[str, Any]) -> list[Issue]:
+    """How the statement was read, when a person should know: the model read some pages of
+    a digital PDF, the model could not be reached, or the text reading has gaps no other
+    check reports."""
+    record = data.get("extraction") or {}
+    fallback = record.get("fallback") or {}
+    final = (record.get("quality") or {}).get("problems") or []
+    first = (record.get("primary_quality") or {}).get("problems") or []
+    reasons = "; ".join(
+        problem["message"].rstrip(".")
+        for problem in first
+        if problem["code"] in fallback.get("reasons", [])
+    )
+    where = _pages_text(fallback.get("pages") or [])
+    issues: list[Issue] = []
+    outcome = fallback.get("outcome")
+    if outcome == "used":
+        issues.append(
+            Issue(
+                "extraction_fallback",
+                Sev.WARNING,
+                f"{where} could not be read reliably from the PDF text ({reasons}). The model "
+                "read them and its reading fits the balances better. Check those rows.",
+            )
+        )
+    elif outcome == "kept_text":
+        issues.append(
+            Issue(
+                "extraction_fallback",
+                Sev.WARNING,
+                f"{where} could not be read reliably from the PDF text ({reasons}). The "
+                "model's reading was not better, so the PDF text was kept. Check those rows.",
+            )
+        )
+    elif outcome == "failed":
+        issues.append(
+            Issue(
+                "extraction_fallback_failed",
+                Sev.WARNING,
+                f"{where} could not be read reliably from the PDF text ({reasons}), and the "
+                "model could not be asked. Only the PDF text was used: check those rows or "
+                "reprocess later.",
+            )
+        )
+    for problem in final:
+        if problem["code"] in OWN_PROBLEMS:
+            issues.append(
+                Issue(
+                    f"extraction_{problem['code']}",
+                    Sev.WARNING,
+                    f"{OWN_PROBLEMS[problem['code']]} ({_pages_text(problem['pages']).lower()}"
+                    "). Check them against the document.",
+                )
+            )
+    return issues
+
+
 def _key(issue: Issue | ValidationIssue) -> IssueKey:
     return (issue.rule_code, issue.field_key or "", issue.line_no, issue.message)
 
@@ -158,6 +231,8 @@ def validate_result(result: ExtractionResult) -> list[ValidationIssue]:
         found += amounts_not_in_text(result.raw_text, field_rows, fields)
     if doc_type == DocType.BANK_STATEMENT:
         found += bank_totals(result.structured_data, lines)
+    if family(doc_type) == "statement":
+        found += extraction_issues(result.structured_data)
     field_status, line_status = derive_statuses(fields, lines, found, reviewer_keys=REVIEWER_KEYS)
 
     with transaction.atomic():

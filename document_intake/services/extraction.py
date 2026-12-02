@@ -18,7 +18,7 @@ from django.db.models import Max
 
 from document_intake.conf import intake_settings
 from document_intake.exceptions import DocumentTooLarge, ExtractionError, InvalidTransition
-from document_intake.extraction import parsing, prompts, schemas, sources
+from document_intake.extraction import parsing, prompts, quality, schemas, sources
 from document_intake.models import (
     AuditAction,
     DocType,
@@ -33,6 +33,7 @@ from document_intake.providers.base import ExtractionProvider, ModelRequest, get
 from document_intake.signals import document_extracted
 
 from . import audit, bank_extraction, card_extraction, lifecycle, receipts, validation
+from .model_calls import RecordingProvider
 
 logger = logging.getLogger(__name__)
 
@@ -151,11 +152,14 @@ def run_extraction(
     if doc_type == DocType.AUTO:
         detected = doc_type = classify(provider, prepared)
 
+    # Statements record every model call: why, which page, how long, tokens.
+    record = quality.ExtractionRecord(primary="pdf_text")
+    recording = RecordingProvider(provider, record)
     bank: tuple[dict[str, Any], str] | None = None
     if doc_type == DocType.BANK_STATEMENT:
-        bank = bank_extraction.extract_bank_statement(provider, prepared)
+        bank = bank_extraction.extract_bank_statement(recording, prepared, record)
     if doc_type == DocType.CREDIT_CARD_STATEMENT:
-        extracted, model_name = card_extraction.extract_card_statement(provider, prepared)
+        extracted, model_name = card_extraction.extract_card_statement(recording, prepared, record)
     elif bank is not None:
         extracted, model_name = bank
     else:

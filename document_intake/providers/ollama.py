@@ -63,7 +63,7 @@ class OllamaProvider(ExtractionProvider):
                 time.sleep(self.backoff * (2 ** (attempt - 1)))
             started = time.monotonic()
             try:
-                content = self._post_chat(payload)
+                content, usage = self._post_chat(payload)
                 data = self._parse(content, request.schema)
             except (ProviderUnavailable, MalformedModelOutput) as exc:
                 last_error = exc
@@ -77,6 +77,8 @@ class OllamaProvider(ExtractionProvider):
                 model_name=model,
                 duration_ms=int((time.monotonic() - started) * 1000),
                 raw_content=content,
+                prompt_tokens=usage[0],
+                output_tokens=usage[1],
             )
         if last_error is None:  # pragma: no cover - loop always runs at least once
             raise ExtractionError("Ollama call did not run.")
@@ -122,7 +124,8 @@ class OllamaProvider(ExtractionProvider):
             payload["format"] = request.schema
         return payload
 
-    def _post_chat(self, payload: dict[str, Any]) -> str:
+    def _post_chat(self, payload: dict[str, Any]) -> tuple[str, tuple[int | None, int | None]]:
+        """The answer's text and its (prompt, output) token counts when Ollama gives them."""
         try:
             response = self._client.post("/api/chat", json=payload)
         except httpx.ConnectTimeout as exc:
@@ -148,7 +151,7 @@ class OllamaProvider(ExtractionProvider):
             raise MalformedModelOutput("Ollama response had no message content.") from exc
         if not isinstance(content, str) or not content.strip():
             raise MalformedModelOutput("The model returned empty output.")
-        return content
+        return content, (_count(body.get("prompt_eval_count")), _count(body.get("eval_count")))
 
     @staticmethod
     def _json_text(content: str) -> str:
@@ -180,3 +183,7 @@ class OllamaProvider(ExtractionProvider):
                 f"The model output does not match the schema at {path}."
             ) from exc
         return shaped
+
+
+def _count(value: Any) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
