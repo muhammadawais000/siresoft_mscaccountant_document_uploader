@@ -218,6 +218,44 @@ def test_out_of_gpu_memory_is_not_retried() -> None:
     assert len(calls) == 1
 
 
+def test_ollama_reason_is_shown() -> None:
+    provider, _ = make_provider(
+        lambda r: httpx.Response(400, json={"error": "model does not support images"})
+    )
+    with pytest.raises(ExtractionError, match=r"HTTP 400\): model does not support images\."):
+        provider.complete_json(request())
+
+
+def test_page_image_that_crashes_ollama_twice_stops() -> None:
+    calls = []
+
+    def crash(r: httpx.Request) -> httpx.Response:
+        calls.append(r)
+        return httpx.Response(500, json={"error": "llama runner process has terminated"})
+
+    provider, _ = make_provider(crash)
+    with pytest.raises(ExtractionError, match=r"image\. Ollama returned HTTP 500: llama") as info:
+        provider.complete_json(request(images=(b"PNG",), vision=True))
+    # Not retried by the task either: the same image crashes Ollama again.
+    assert not isinstance(info.value, ProviderUnavailable)
+    assert len(calls) == 2
+
+
+def test_one_server_error_on_a_page_image_is_retried() -> None:
+    replies = iter([httpx.Response(500), chat_reply('{"vendor": "A", "total": "1.00"}')])
+    provider, seen = make_provider(lambda r: next(replies))
+    response = provider.complete_json(request(images=(b"PNG",), vision=True))
+    assert response.data["vendor"] == "A"
+    assert len(seen) == 2
+
+
+def test_server_errors_on_text_requests_keep_the_retries() -> None:
+    provider, seen = make_provider(lambda r: httpx.Response(500))
+    with pytest.raises(ProviderUnavailable):
+        provider.complete_json(request())
+    assert len(seen) == provider.max_retries + 1
+
+
 def test_list_models_unreachable() -> None:
     provider, _ = make_provider(lambda r: httpx.Response(500))
     with pytest.raises(ProviderUnavailable):

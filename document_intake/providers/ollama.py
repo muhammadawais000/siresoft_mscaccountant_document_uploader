@@ -58,6 +58,7 @@ class OllamaProvider(ExtractionProvider):
         model = self.model_for(vision=request.vision)
         payload = self._payload(model, request)
         last_error: Exception | None = None
+        server_errors = 0
         for attempt in range(self.max_retries + 1):
             if attempt:
                 time.sleep(self.backoff * (2 ** (attempt - 1)))
@@ -71,6 +72,17 @@ class OllamaProvider(ExtractionProvider):
                     "ollama attempt failed",
                     extra={"attempt": attempt + 1, "model": model, "error": exc.code},
                 )
+                server_errors = server_errors + 1 if isinstance(exc, _ServerError) else 0
+                if request.vision and server_errors >= 2:
+                    # Ollama itself fails on the page image (its runner crashed, or the GPU
+                    # cannot hold the image): asking again, here or in a task retry, gives
+                    # the same failure, so stop with a message that says where to look.
+                    raise ExtractionError(
+                        f"Ollama failed twice while reading a page image. {exc} Check the "
+                        "Ollama log (journalctl -u ollama). A smaller INTAKE_MAX_IMAGE_EDGE_PX "
+                        "or OLLAMA_VISION_MODEL, or another Ollama version, may help; then "
+                        "choose Reprocess."
+                    ) from exc
                 continue
             return ModelResponse(
                 data=data,
@@ -146,10 +158,16 @@ class OllamaProvider(ExtractionProvider):
                 "The model ran out of GPU memory. Lower INTAKE_MAX_IMAGE_EDGE_PX (page image "
                 "size) or OLLAMA_NUM_CTX in .env, then choose Reprocess."
             )
+        if response.status_code == 500:
+            raise _ServerError(f"Ollama returned HTTP {response.status_code}: {_reason(response)}")
         if response.status_code >= 500:
-            raise ProviderUnavailable(f"Ollama returned HTTP {response.status_code}.")
+            raise ProviderUnavailable(
+                f"Ollama returned HTTP {response.status_code}: {_reason(response)}"
+            )
         if response.status_code >= 400:
-            raise ExtractionError(f"Ollama rejected the request (HTTP {response.status_code}).")
+            raise ExtractionError(
+                f"Ollama rejected the request (HTTP {response.status_code}): {_reason(response)}"
+            )
 
         try:
             body = response.json()
@@ -194,3 +212,20 @@ class OllamaProvider(ExtractionProvider):
 
 def _count(value: Any) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+class _ServerError(ProviderUnavailable):
+    """HTTP 500 from Ollama: an error inside Ollama (a busy server answers 503), retried
+    like any unavailable provider, except twice in a row on a page image."""
+
+
+def _reason(response: httpx.Response) -> str:
+    """Ollama's own error message ({"error": "..."}), shortened. It describes the request
+    (model, options, context size), not the document, so it can be shown and logged."""
+    try:
+        body = response.json()
+        message = body.get("error") if isinstance(body, dict) else None
+    except ValueError:
+        message = None
+    text = " ".join(str(message or "no reason given").split())
+    return text[:200].rstrip(".") + "."
