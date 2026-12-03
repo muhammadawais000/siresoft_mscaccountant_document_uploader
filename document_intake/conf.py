@@ -33,6 +33,11 @@ DEFAULTS: dict[str, Any] = {
     # Context window requested from Ollama. Its own default is small and would silently
     # cut long statements, so we always set it explicitly.
     "OLLAMA_NUM_CTX": 16384,
+    # Layers of the vision model Ollama puts on the GPU (Ollama's num_gpu), for page images
+    # only. None: Ollama decides. 0: the CPU reads page images, for a GPU on which Ollama
+    # crashes while reading an image (seen: Ollama 0.40 on Quadro M5000). Slower; raise
+    # OLLAMA_TIMEOUT_SECONDS with it. Requests without an image keep their GPU.
+    "OLLAMA_VISION_NUM_GPU": None,
     # How the JSON schema reaches the model. "prompt": written into the user message and
     # checked afterwards. "format": Ollama's constrained decoding. With "format", models
     # closed the transactions list early on long statements (2 of 27 rows), so it is opt-in.

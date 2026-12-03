@@ -79,9 +79,9 @@ class OllamaProvider(ExtractionProvider):
                     # the same failure, so stop with a message that says where to look.
                     raise ExtractionError(
                         f"Ollama failed twice while reading a page image. {exc} Check the "
-                        "Ollama log (journalctl -u ollama). A smaller INTAKE_MAX_IMAGE_EDGE_PX "
-                        "or OLLAMA_VISION_MODEL, or another Ollama version, may help; then "
-                        "choose Reprocess."
+                        "Ollama log (journalctl -u ollama). OLLAMA_VISION_NUM_GPU=0 (page images "
+                        "on the CPU), a smaller INTAKE_MAX_IMAGE_EDGE_PX or OLLAMA_VISION_MODEL, "
+                        "or another Ollama version may help; then choose Reprocess."
                     ) from exc
                 continue
             return ModelResponse(
@@ -126,10 +126,17 @@ class OllamaProvider(ExtractionProvider):
             user_message["images"] = [
                 base64.b64encode(img).decode("ascii") for img in request.images
             ]
+        options: dict[str, Any] = {
+            "temperature": 0,
+            "num_ctx": int(intake_settings.OLLAMA_NUM_CTX),
+        }
+        num_gpu = intake_settings.OLLAMA_VISION_NUM_GPU
+        if request.images and num_gpu is not None and str(num_gpu).strip() != "":
+            options["num_gpu"] = int(num_gpu)
         payload: dict[str, Any] = {
             "model": model,
             "stream": False,
-            "options": {"temperature": 0, "num_ctx": int(intake_settings.OLLAMA_NUM_CTX)},
+            "options": options,
             "messages": [{"role": "system", "content": request.system}, user_message],
         }
         if mode == "format":

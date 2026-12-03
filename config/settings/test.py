@@ -31,5 +31,6 @@ for _key in (
     "MAX_TEXT_CHARS",
     "RENDER_DPI",
     "MAX_IMAGE_EDGE_PX",
+    "OLLAMA_VISION_NUM_GPU",
 ):
     DOCUMENT_INTAKE.pop(_key, None)

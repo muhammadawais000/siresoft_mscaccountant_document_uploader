@@ -202,6 +202,8 @@ for _key, _var in (
     # Page images for the vision model: their size decides the GPU memory it needs.
     ("RENDER_DPI", "INTAKE_RENDER_DPI"),
     ("MAX_IMAGE_EDGE_PX", "INTAKE_MAX_IMAGE_EDGE_PX"),
+    # 0: page images are read on the CPU (see document_intake/conf.py).
+    ("OLLAMA_VISION_NUM_GPU", "OLLAMA_VISION_NUM_GPU"),
 ):
     if env.str(_var, default=""):
         DOCUMENT_INTAKE[_key] = env.int(_var)

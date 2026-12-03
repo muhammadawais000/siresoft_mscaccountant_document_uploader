@@ -62,6 +62,29 @@ def test_success_payload_and_result() -> None:
     assert body["messages"][1]["images"] == [base64.b64encode(b"PNGDATA").decode()]
 
 
+def vision_num_gpu(value):
+    return override_settings(
+        DOCUMENT_INTAKE={**settings.DOCUMENT_INTAKE, "OLLAMA_VISION_NUM_GPU": value}
+    )
+
+
+def test_ollama_places_the_model_unless_told() -> None:
+    provider, seen = make_provider(lambda r: chat_reply('{"vendor": "A", "total": "1.00"}'))
+    provider.complete_json(request(images=(b"PNGDATA",), vision=True))
+    assert "num_gpu" not in json.loads(seen[0].content)["options"]
+
+
+@pytest.mark.parametrize("value", [0, "0"])
+def test_page_images_can_be_read_on_the_cpu(value) -> None:
+    with vision_num_gpu(value):
+        provider, seen = make_provider(lambda r: chat_reply('{"vendor": "A", "total": "1.00"}'))
+        provider.complete_json(request(images=(b"PNGDATA",), vision=True))
+        provider.complete_json(request())  # text: stays on the GPU
+    image_body, text_body = (json.loads(r.content) for r in seen)
+    assert image_body["options"]["num_gpu"] == 0
+    assert "num_gpu" not in text_body["options"]
+
+
 def test_prompt_mode_writes_schema_into_message() -> None:
     """Default: no constrained decoding; the schema is in the user message instead."""
     provider, seen = make_provider(lambda r: chat_reply('{"vendor": "A", "total": "1.00"}'))
