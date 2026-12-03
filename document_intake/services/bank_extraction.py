@@ -16,7 +16,7 @@ from pydantic import ValidationError
 
 from document_intake.conf import intake_settings
 from document_intake.exceptions import ExtractionError, MalformedModelOutput
-from document_intake.extraction import bank_layout, prompts, quality, schemas, sources
+from document_intake.extraction import bank_layout, ocr_layout, prompts, quality, schemas, sources
 from document_intake.extraction import bank_processor as bank
 from document_intake.extraction import statement_processor as card
 from document_intake.providers.base import ExtractionProvider, ModelRequest
@@ -30,6 +30,7 @@ logger = logging.getLogger(__name__)
 
 ATTEMPTS = 2  # the first call plus one retry
 TEXT_MODEL_NAME = "pdf-text"
+OCR_MODEL_NAME = "ocr-text"  # a scan read by code from Tesseract's words, no model
 
 
 def _ask(
@@ -136,6 +137,10 @@ def extract_bank_statement(
         if reading is not None:
             return _text_first(reader, reading, record)
         record.fallback_reasons = ["row_layout_not_recognised"]
+    if prepared.vision:
+        scan = _read_scan(reader, record)
+        if scan is not None:
+            return _text_first(*scan, record)
     if not intake_settings.BANK_MODEL_BY_PAGE:
         return None
     record.primary = "vision" if prepared.vision else "model_pages"
@@ -193,7 +198,7 @@ def _proven(data: dict[str, Any]) -> int:
 class _Reading:
     """One reading of a digital PDF by code: its rows, the stored data and its checks."""
 
-    primary: str  # "pdf_text" or "pdf_positions"
+    primary: str  # "pdf_text", "pdf_positions" or "ocr_positions"
     statement: bank.ReadStatement
     data: dict[str, Any]
     model: str
@@ -245,6 +250,40 @@ def _from_positions(reader: _Pages) -> bank.ReadStatement | None:
         return None
 
 
+def _read_scan(reader: _Pages, record: quality.ExtractionRecord) -> tuple[_Pages, _Reading] | None:
+    """A scanned PDF read by code: Tesseract's words placed under the column headings, as
+    for a digital PDF. None (the vision model then reads every page, as before this reader
+    existed) when it is off, Tesseract or the PDF cannot be read, no heading or no row is
+    found, or the reading fails its checks entirely. Pages it reads but cannot prove go to
+    the vision model one by one, like a digital PDF's (``_text_first``)."""
+    prepared = reader.prepared
+    if not (intake_settings.BANK_ROWS_FROM_OCR and intake_settings.OCR_ENABLED and prepared.pdf):
+        return None
+    try:
+        words = sources.ocr_pdf_words(prepared.pdf)
+        pages = bank_layout.pages_from_positions(words, intake_settings.BANK_COLUMN_HEADINGS)
+        if pages is None or len(pages) != len(prepared.images):
+            return None
+        statement = bank.rows_from_text(pages)
+        if statement is None:
+            return None
+        scan = _Pages(reader.provider, prepared, [ocr_layout.page_text(page) for page in words])
+        scan.answers = reader.answers  # one model answer per page, whichever reading asks
+        reading = _reading(scan, statement, record, "ocr_positions")
+    except Exception as exc:  # a new reader must never fail an extraction that worked before
+        logger.warning("scan position reading failed", extra={"error": type(exc).__name__})
+        return None
+    logger.info(
+        "bank rows read from scan by column position",
+        extra={"quality": reading.report.status.value, "rows": len(statement.rows)},
+    )
+    if reading.report.status == quality.Quality.FAILED:
+        return None
+    # Totals printed on a scan are read by OCR and can be misread: a warning, not an error.
+    reading.data["bank"]["rows_from_text"] = False
+    return scan, reading
+
+
 def _text_first(
     reader: _Pages, reading: _Reading, record: quality.ExtractionRecord
 ) -> tuple[dict[str, Any], str]:
@@ -283,17 +322,21 @@ def _text_first(
     for key, value in bank.model_summary(answers).items():
         if not summary.get(key):
             summary[key] = value
-    other = bank.build_data(
-        merged, summary, in_text=bank.text_amounts(reader.prepared.text), from_text=False
-    )
-    other["bank"]["rows_from_text"] = True  # still a digital PDF: its totals are printed text
+    scanned = reader.prepared.vision
+    text = "\n".join(reader.pages) if scanned else reader.prepared.text
+    other = bank.build_data(merged, summary, in_text=bank.text_amounts(text), from_text=False)
+    # A digital PDF's totals are printed text; a scan's are read by OCR (a warning only).
+    other["bank"]["rows_from_text"] = not scanned
     other_report = quality.assess_bank(other, merged.unread)
     readings = {
         reading.primary: _compact(data, report),
         "model_pages": _compact(other, other_report, numbers),
     }
     differences = _differences(data, other, numbers)
-    if _better(other_report, other, report, data):
+    # A page the model returned without rows, where the first reading found some, would
+    # only make the statement shorter: never better, whatever the checks then say.
+    emptied = any(d["rows_model"] == 0 < d["rows_text"] for d in differences)
+    if not emptied and _better(other_report, other, report, data):
         record.fallback_outcome, record.quality = "used", other_report
         chosen, model = other, reader.model
     else:
@@ -369,8 +412,8 @@ def _from_text(
     summary = bank.read_summary(pages, bank.text_lines_of_rows(pages))
     for key, value in statement.summary.items():
         summary.setdefault(key, value)
-    _general(summary, reader.prepared.text)
-    model = TEXT_MODEL_NAME
+    _general(summary, reader.prepared.text or "\n".join(pages))
+    model = OCR_MODEL_NAME if reader.prepared.vision else TEXT_MODEL_NAME
     opening, closing = bank.choose_balances(statement, summary)
     _, end = bank.period_dates(summary)
     if (opening is None or closing is None or end is None) and intake_settings.BANK_MODEL_BY_PAGE:

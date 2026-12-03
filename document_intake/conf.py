@@ -66,6 +66,10 @@ DEFAULTS: dict[str, Any] = {
     # each amount sits under the column headings below (``bank_layout``). Used only when the
     # text reading is not complete, and kept only when the same checks find it better.
     "BANK_ROWS_FROM_POSITIONS": True,
+    # Scanned bank statements (PDF): the same column reader on Tesseract's words, before any
+    # model. Pages whose rows do not add up to the printed balances still go to the vision
+    # model, one page at a time. Needs OCR_ENABLED.
+    "BANK_ROWS_FROM_OCR": True,
     # Words in a column heading, per column. A bank's own wording goes here, not in code.
     # A heading line needs a balance column and a withdrawal and a deposit (or an amount) one.
     "BANK_COLUMN_HEADINGS": {
@@ -93,6 +97,10 @@ DEFAULTS: dict[str, Any] = {
     # Tesseract page segmentation mode; 4 keeps a statement's rows as lines.
     "OCR_PAGE_MODE": 4,
     "OCR_TIMEOUT_SECONDS": 60,
+    # Scans read for word positions (BANK_ROWS_FROM_OCR): rendered at this resolution, read
+    # in mode 6 (one block of text: a row's date, amounts and balance stay on one line).
+    "OCR_DPI": 300,
+    "OCR_POSITIONS_PAGE_MODE": 6,
     # A PDF page counts as having a usable text layer above this many characters.
     "MIN_TEXT_CHARS_PER_PAGE": 40,
     "DEFAULT_CURRENCY": "CAD",

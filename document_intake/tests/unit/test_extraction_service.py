@@ -294,5 +294,7 @@ def test_masked_scan_goes_to_the_vision_model() -> None:
     from document_intake.tests.unit.test_sources import masked_scan_pdf
 
     prepared = prepare_input(masked_scan_pdf(), "application/pdf")
-    assert prepared.method == ExtractionMethod.VISION
+    # VISION_OCR where Tesseract is installed (the Docker image), VISION where it is not.
+    assert prepared.method in (ExtractionMethod.VISION, ExtractionMethod.VISION_OCR)
+    assert prepared.vision
     assert len(prepared.images) == 1

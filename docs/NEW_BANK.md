@@ -85,7 +85,14 @@ Bank statements follow the same idea, with one more help: the running balance.
   Deposits Balance", also printed on two lines). If a bank names a column differently
   ("Paid out", "Money in"), add the word to `BANK_COLUMN_HEADINGS` in settings; no code.
   Balances with "OD"/"DR" are overdrawn, "CR" in funds.
-- **Scans and other layouts**: the model copies each page (`BANK_PAGE_SCHEMA`): the amount
+- **Scanned PDFs**: Tesseract reads each page again at `OCR_DPI` (300) with every word's
+  position (`extraction/ocr_layout.py`), and the same column reader places the amounts. Pages
+  whose rows add up to the printed balances need no model; only the other pages go to the
+  vision model. OCR misreads ("8" read as "3") make a stretch not add up, so they are caught,
+  not stored. When no heading is found (Scotia's shaded heading) or Tesseract fails, the
+  vision model reads every page, as before. If the vision model is down, the OCR reading is
+  kept for review instead of failing the document. `BANK_ROWS_FROM_OCR: False` turns it off.
+- **Other scans and layouts**: the model copies each page (`BANK_PAGE_SCHEMA`): the amount
   under the column it is printed in, and a balance only where one is printed.
 - **Withdrawal or deposit is decided by code**: between two printed balances the rows must
   add up to the change (deposits raise it, withdrawals lower it; an overdraft is negative,

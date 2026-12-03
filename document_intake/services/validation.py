@@ -166,6 +166,7 @@ def extraction_issues(data: Mapping[str, Any]) -> list[Issue]:
         if problem["code"] in fallback.get("reasons", [])
     )
     where = _pages_text(fallback.get("pages") or [])
+    source = "the scan's OCR text" if record.get("primary") == "ocr_positions" else "the PDF text"
     issues: list[Issue] = []
     outcome = fallback.get("outcome")
     if outcome == "used":
@@ -173,7 +174,7 @@ def extraction_issues(data: Mapping[str, Any]) -> list[Issue]:
             Issue(
                 "extraction_fallback",
                 Sev.WARNING,
-                f"{where} could not be read reliably from the PDF text ({reasons}). The model "
+                f"{where} could not be read reliably from {source} ({reasons}). The model "
                 "read them and its reading fits the balances better. Check those rows.",
             )
         )
@@ -182,8 +183,8 @@ def extraction_issues(data: Mapping[str, Any]) -> list[Issue]:
             Issue(
                 "extraction_fallback",
                 Sev.WARNING,
-                f"{where} could not be read reliably from the PDF text ({reasons}). The "
-                "model's reading was not better, so the PDF text was kept. Check those rows.",
+                f"{where} could not be read reliably from {source} ({reasons}). The "
+                f"model's reading was not better, so {source} was kept. Check those rows.",
             )
         )
     elif outcome == "failed":
@@ -191,8 +192,8 @@ def extraction_issues(data: Mapping[str, Any]) -> list[Issue]:
             Issue(
                 "extraction_fallback_failed",
                 Sev.WARNING,
-                f"{where} could not be read reliably from the PDF text ({reasons}), and the "
-                "model could not be asked. Only the PDF text was used: check those rows or "
+                f"{where} could not be read reliably from {source} ({reasons}), and the "
+                f"model could not be asked. Only {source} was used: check those rows or "
                 "reprocess later.",
             )
         )

@@ -15,6 +15,7 @@ from PIL import Image, ImageOps
 
 from document_intake.conf import intake_settings
 from document_intake.exceptions import DocumentTooLarge, ExtractionError
+from document_intake.extraction import ocr_layout
 
 # Redaction masks ("xxxxxxxx", "*****") are text, but they say nothing about the document.
 logger = logging.getLogger(__name__)
@@ -145,6 +146,49 @@ def ocr_page(png: bytes) -> str:
         check=True,
     )
     return done.stdout.decode("utf-8", errors="replace")
+
+
+def ocr_pdf_words(data: bytes) -> list[list[dict[str, Any]]]:
+    """Every page of a scanned PDF read by Tesseract, as words with their position in
+    points (``ocr_layout``), for the column reader. Pages are rendered at OCR_DPI, sharper
+    than the images sent to the vision model. Raises OSError / SubprocessError when
+    Tesseract cannot run, ExtractionError for an unreadable PDF."""
+    try:
+        pdf = pdfium.PdfDocument(data)
+    except pdfium.PdfiumError as exc:
+        raise ExtractionError("The PDF is encrypted or cannot be read.") from exc
+    dpi = int(intake_settings.OCR_DPI)
+    command = [
+        str(intake_settings.OCR_COMMAND),
+        "stdin",
+        "stdout",
+        "-l",
+        str(intake_settings.OCR_LANGUAGES),
+        "--psm",
+        str(intake_settings.OCR_POSITIONS_PAGE_MODE),
+        "tsv",
+    ]
+    pages = []
+    try:
+        _check_vision_pages(len(pdf))
+        for index in range(len(pdf)):
+            page = pdf[index]
+            try:
+                out = io.BytesIO()
+                page.render(scale=dpi / 72).to_pil().save(out, format="PNG")
+            finally:
+                page.close()
+            done = subprocess.run(  # noqa: S603 - fixed argument list from settings, no shell
+                command,
+                input=out.getvalue(),
+                capture_output=True,
+                timeout=float(intake_settings.OCR_TIMEOUT_SECONDS),
+                check=True,
+            )
+            pages.append(ocr_layout.words_from_tsv(done.stdout.decode("utf-8", "replace"), dpi))
+    finally:
+        pdf.close()
+    return pages
 
 
 def ocr_images(images: tuple[bytes, ...] | list[bytes]) -> str:

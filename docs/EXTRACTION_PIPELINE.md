@@ -17,6 +17,8 @@ Upload ─> Celery task ─> route (PDF text layer? scan?) ─> document type
                 │              only those pages ─> same Python rules ─> kept only if
                 │              better on the same checks; else the PDF text stays
                 │                                                          │
+   scanned PDF  ├─> Tesseract words + column positions ─> same checks; only │
+   (bank)       │   pages that fail go to Qwen vision (BANK_ROWS_FROM_OCR) │
    scan / photo ├─> Qwen vision, one page per request; Tesseract OCR as a  │
                 │   second, independent reading (OCR_ENABLED)              │
                 v                                                          v
@@ -27,7 +29,7 @@ Every result records how it was read in `structured_data["extraction"]`:
 
 | Key | Meaning |
 |---|---|
-| `primary` | `pdf_text`, `pdf_positions` (rows placed by column position), `model_pages` (layout neither reader knows) or `vision` (scan) |
+| `primary` | `pdf_text`, `pdf_positions` (rows placed by column position), `ocr_positions` (a scanned bank statement read the same way from Tesseract's words), `model_pages` (layout neither reader knows) or `vision` (scan) |
 | `quality` | final status, problems (code, message, pages) and facts |
 | `primary_quality` | the PDF text reading's own status, before any fallback |
 | `fallback` | `used`, `reasons` (problem codes), `pages`, `outcome` (`used`, `kept_text`, `failed`), `error` (exception type only) |
@@ -66,6 +68,11 @@ totals) stay on the review page (`services/card_statement.py`).
 A statement the text reads completely is never read a second way, so its result cannot
 change. Either reader's rows go through the same balance checks.
 
+3. **Scanned bank statements** (`ocr_layout`, `sources.ocr_pdf_words`): Tesseract's words with
+   their boxes go through the same column reader. Used unless the reading finds no rows at
+   all; pages that do not add up go to the vision model page by page, as in the table below.
+   A model answer that leaves a page without rows never replaces that page's rows.
+
 ## When Qwen is asked
 
 | Situation | Qwen? |
@@ -77,7 +84,9 @@ change. Either reader's rows go through the same balance checks.
 | Debit/credit ambiguous only | No: Qwen reads the same text and cannot see columns; rows are flagged for the reviewer |
 | Repeated rows | No: flagged for the reviewer |
 | Row layout code does not recognise | Yes, page by page (`row_layout_not_recognised`) |
-| Scan or photo | Yes, vision, page by page; OCR checks its numbers |
+| Scanned bank statement, OCR rows add up | No |
+| Scanned bank statement, page N does not add up | Page N only, vision |
+| Scan (no column heading found) or photo | Yes, vision, page by page; OCR checks its numbers |
 
 A balance mismatch is first worked through in Python: each stretch between printed balances
 is solved for the split into withdrawals and deposits, copied balances are dropped, and

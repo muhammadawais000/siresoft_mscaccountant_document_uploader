@@ -50,7 +50,7 @@ class PreparedInput:
     images: tuple[bytes, ...] = ()
     # Scans and photos: text read by OCR. Never sent to the model; used to check its answer.
     ocr_text: str = ""
-    # Digital PDFs: the file itself, for readers that need where words sit on the page.
+    # PDFs (digital or scanned): the file itself, for readers that need where words sit.
     pdf: bytes = field(default=b"", repr=False)
 
     @property
@@ -78,17 +78,18 @@ def prepare_input(data: bytes, mime_type: str) -> PreparedInput:
                     "The PDF text is longer than the configured model context allows."
                 )
             return PreparedInput(ExtractionMethod.PDF_TEXT, pdf.page_count, text=text, pdf=data)
-        return _vision(pdf.page_count, sources.render_pdf_pages(data))
+        return _vision(pdf.page_count, sources.render_pdf_pages(data), pdf=data)
     if mime_type.startswith("image/"):
         return _vision(1, sources.load_image(data))
     raise ExtractionError(f"No extraction route for content type {mime_type}.")
 
 
-def _vision(page_count: int, images: list[bytes]) -> PreparedInput:
-    """Scans and photos: page images for the model, and OCR text to check it with."""
+def _vision(page_count: int, images: list[bytes], pdf: bytes = b"") -> PreparedInput:
+    """Scans and photos: page images for the model, and OCR text to check it with. A
+    scanned PDF keeps its bytes, so its pages can be read again sharper (``ocr_pdf_words``)."""
     ocr = sources.ocr_images(images)
     method = ExtractionMethod.VISION_OCR if ocr else ExtractionMethod.VISION
-    return PreparedInput(method, page_count, images=tuple(images), ocr_text=ocr)
+    return PreparedInput(method, page_count, images=tuple(images), ocr_text=ocr, pdf=pdf)
 
 
 def _request(prepared: PreparedInput, task: str, schema: dict[str, Any]) -> ModelRequest:
