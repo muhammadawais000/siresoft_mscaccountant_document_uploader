@@ -8,7 +8,9 @@ text reader understands ("date description withdrawal deposit balance", "-" for 
 column). That reader, and the balance checks after it, decide the rest: a row is a
 withdrawal or a deposit because the printed balances say so, not because of its position.
 
-Pure Python on character positions (pdfplumber ``page.chars``). No model calls, no Django.
+Pure Python on character positions (pdfplumber ``page.chars``), or on a scan's words from
+Tesseract (``ocr_layout``; ``ocr=True`` forgives what OCR gets wrong: a heading word one
+letter off, a speck read as ","). No model calls, no Django.
 Never put statement content in log records.
 """
 
@@ -40,6 +42,10 @@ _DATE_WORD = re.compile(
 _SUFFIXES = frozenset({"OD", "DR", "CR"})
 _NEGATIVE = frozenset({"OD", "DR"})
 _BLANKS = frozenset({"-", "\u2013", "\u2014", "$"})
+# Put before a line this reader knows is not a row (on a scan: an amount inside the
+# description, "Electronic fee 40 Drs @ 0.75"). The text reader then only adds the line to
+# a description, whatever it ends in. Invisible, and removed before use.
+DESCRIPTION_ONLY = "\u2063"
 
 
 @dataclass
@@ -130,16 +136,32 @@ def words(line: Sequence[Mapping[str, object]]) -> list[Word]:
 # ------------------------------------------------------------------- headings
 
 
-def _kind(text: str, headings: Mapping[str, Sequence[str]]) -> str | None:
+def _kind(text: str, headings: Mapping[str, Sequence[str]], fuzzy: bool = False) -> str | None:
     tokens = set(re.findall(r"[a-z]+", text.lower()))
     for kind in KINDS:
-        if tokens & {word.lower() for word in headings.get(kind, ())}:
+        names = {word.lower() for word in headings.get(kind, ())}
+        if tokens & names:
+            return kind
+        if fuzzy and any(_one_letter_off(token, name) for token in tokens for name in names):
             return kind
     return None
 
 
+FUZZY_MIN_LENGTH = 6  # shorter heading words ("date") are too easily another word
+
+
+def _one_letter_off(word: str, name: str) -> bool:
+    """One letter changed, added or left out ("Batance" for "Balance"): OCR's usual misread."""
+    if min(len(word), len(name)) < FUZZY_MIN_LENGTH or abs(len(word) - len(name)) > 1:
+        return False
+    if len(word) == len(name):
+        return sum(a != b for a, b in zip(word, name, strict=True)) == 1
+    short, long = sorted((word, name), key=len)
+    return any(long[:i] + long[i + 1 :] == short for i in range(len(long)))
+
+
 def heading_columns(
-    line_words: Sequence[Word], headings: Mapping[str, Sequence[str]]
+    line_words: Sequence[Word], headings: Mapping[str, Sequence[str]], fuzzy: bool = False
 ) -> list[Column] | None:
     """The columns of a heading line ("Date Description Withdrawals Deposits Balance"), or
     None when the line is not one: it needs a balance column, a withdrawal and a deposit
@@ -155,7 +177,7 @@ def heading_columns(
             phrases.append([word])
     columns: list[Column] = []
     for phrase in phrases:
-        kind = _kind(" ".join(word.text for word in phrase), headings)
+        kind = _kind(" ".join(word.text for word in phrase), headings, fuzzy)
         if kind and all(column.kind != kind for column in columns):
             columns.append(
                 Column(kind, min(word.x0 for word in phrase), max(word.x1 for word in phrase))
@@ -187,9 +209,12 @@ def _cell(found: Sequence[Word]) -> str | None:
     return core
 
 
-def row_line(line_words: Sequence[Word], columns: Sequence[Column]) -> str | None:
+def row_line(
+    line_words: Sequence[Word], columns: Sequence[Column], ocr: bool = False
+) -> str | None:
     """A line of the transaction list in the text reader's shape, or None when it has no
-    amount under an amount column (a description line, a footer: kept as printed)."""
+    amount under an amount column (a description line, a footer: kept as printed). On a
+    scan (``ocr``) a word without a letter or digit under an amount column is a speck."""
     numeric = [column for column in columns if column.kind in NUMERIC]
     date_column = next((column for column in columns if column.kind == "date"), None)
     cells: dict[str, list[Word]] = {kind: [] for kind in KINDS}
@@ -210,6 +235,8 @@ def row_line(line_words: Sequence[Word], columns: Sequence[Column]) -> str | Non
             cells["date"].append(word)
             continue
         if any(column.distance(word) == 0 for column in numeric):
+            if ocr and not any(ch.isalnum() for ch in word.text):
+                continue  # a speck on the scan read as "," or "."
             stray = True  # text right under an amount heading: not a row this reader trusts
             continue
         text_columns = [column for column in columns if column.kind not in NUMERIC]
@@ -246,11 +273,14 @@ HEADING_LINE = "Date Description Withdrawals Deposits Balance"
 
 
 def pages_from_positions(
-    pages: Sequence[Sequence[Mapping[str, object]]], headings: Mapping[str, Sequence[str]]
+    pages: Sequence[Sequence[Mapping[str, object]]],
+    headings: Mapping[str, Sequence[str]],
+    ocr: bool = False,
 ) -> list[str] | None:
     """Each page's transaction list rewritten line by line for the text reader, or None when
     no page has a heading line. Lines before the first heading are left out (the summary is
-    read from the PDF text). A heading may be printed on two lines."""
+    read from the PDF text). A heading may be printed on two lines. ``ocr``: the words are
+    a scan's, read by Tesseract (see the module docstring)."""
     columns: list[Column] | None = None
     out: list[str] = []
     for chars in pages:
@@ -258,11 +288,11 @@ def pages_from_positions(
         above: list[Word] = []
         for line in _lines(chars):
             line_words = words(line)
-            found = heading_columns(line_words, headings)
+            found = heading_columns(line_words, headings, ocr)
             if found is None and above:
                 # A heading printed on two lines ("Amounts debited" over "from your account").
                 stacked = sorted([*above, *line_words], key=lambda word: word.x0)
-                found = heading_columns(stacked, headings)
+                found = heading_columns(stacked, headings, ocr)
             above = [] if found is not None else line_words
             if found is not None:
                 columns = found
@@ -272,7 +302,20 @@ def pages_from_positions(
                 continue
             # A page without its own heading keeps the last page's columns; as in the text
             # reader, its list starts only at a dated row (cheque images do not).
-            row = row_line(line_words, columns)
-            lines.append(row if row is not None else " ".join(word.text for word in line_words))
+            row = row_line(line_words, columns, ocr)
+            text = " ".join(word.text for word in line_words)
+            if row is None and ocr and _amount_in_description(line_words, columns):
+                text = DESCRIPTION_ONLY + text  # "Electronic fee 40 Drs @ 0.75": not a row
+            lines.append(row if row is not None else text)
         out.append("\n".join(lines))
     return out if columns is not None else None
+
+
+def _amount_in_description(line_words: Sequence[Word], columns: Sequence[Column]) -> bool:
+    """The line has an amount, and every amount is far from the amount columns: it is part
+    of the description ("40 Drs @ 0.75"), which the text reader must not take for a row."""
+    numeric = [column for column in columns if column.kind in NUMERIC]
+    amounts = [word for word in line_words if is_money(_without_suffix(word.text))]
+    return bool(amounts and numeric) and all(
+        min(column.distance(word) for column in numeric) > NEAR for word in amounts
+    )

@@ -92,6 +92,10 @@ Bank statements follow the same idea, with one more help: the running balance.
   not stored. When no heading is found (Scotia's shaded heading) or Tesseract fails, the
   vision model reads every page, as before. If the vision model is down, the OCR reading is
   kept for review instead of failing the document. `BANK_ROWS_FROM_OCR: False` turns it off.
+  On scans the column reader forgives OCR's usual slips: a heading word one letter off
+  ("Batance"), a speck under an amount column read as ",", and an amount inside a
+  description ("40 Drs @ 0.75") is not taken for a row. Amounts hidden under a redaction
+  cannot be read by OCR or the model: the balance check flags their page for the reviewer.
 - **Other scans and layouts**: the model copies each page (`BANK_PAGE_SCHEMA`): the amount
   under the column it is printed in, and a balance only where one is printed.
 - **Withdrawal or deposit is decided by code**: between two printed balances the rows must

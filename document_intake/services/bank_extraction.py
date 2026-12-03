@@ -261,7 +261,9 @@ def _read_scan(reader: _Pages, record: quality.ExtractionRecord) -> tuple[_Pages
         return None
     try:
         words = sources.ocr_pdf_words(prepared.pdf)
-        pages = bank_layout.pages_from_positions(words, intake_settings.BANK_COLUMN_HEADINGS)
+        pages = bank_layout.pages_from_positions(
+            words, intake_settings.BANK_COLUMN_HEADINGS, ocr=True
+        )
         if pages is None or len(pages) != len(prepared.images):
             return None
         statement = bank.rows_from_text(pages)

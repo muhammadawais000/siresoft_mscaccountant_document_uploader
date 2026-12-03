@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 
 from document_intake.exceptions import ExtractionError
-from document_intake.extraction import ocr_layout, sources
+from document_intake.extraction import bank_layout, ocr_layout, sources
 from document_intake.tests.e2e.test_bank_statement import BankPages, codes, lines, run
 from document_intake.tests.unit.test_sources import scanned_pdf
 
@@ -67,7 +67,9 @@ def _right(text: str, right: float) -> list[tuple[str, float]]:
     return [(text, right - len(text) * CHAR)] if text else []
 
 
-def scan_page(rows: list[tuple[str, str, str, str, str]], header: list[str]) -> str:
+def scan_page(
+    rows: list[tuple[str, str, str, str, str]], header: list[str], balance: str = "Balance"
+) -> str:
     printed = [_words(line, DATE_X) for line in header]
     printed.append(
         [
@@ -75,7 +77,7 @@ def scan_page(rows: list[tuple[str, str, str, str, str]], header: list[str]) -> 
             ("Description", DESCRIPTION_X),
             *_right("Withdrawals", DEBIT_X),
             *_right("Deposits", CREDIT_X),
-            *_right("Balance", BALANCE_X),
+            *_right(balance, BALANCE_X),
         ]
     )
     for date, description, debit, credit, balance in rows:
@@ -244,3 +246,83 @@ def test_digital_statements_are_never_read_by_ocr(user, monkeypatch) -> None:
     result = run(user, make_pdf(OVERDRAFT_TEXT), BankPages())
     assert result.structured_data["extraction"]["primary"] == "pdf_text"
     assert "extraction_fallback_failed" not in codes(result)
+
+
+# ------------------------------------------------------------- what OCR gets wrong
+
+
+def test_a_heading_word_ocr_misread_still_starts_the_list(user, monkeypatch) -> None:
+    """Page 2's "Balance" read as "Batance": its first rows, printed before any date, are
+    kept (they were left out when the heading was not recognised)."""
+    undated = [("", "Customer transfer", "", "450.00", "1,150.00"), PAGE_2[1]]
+    ocr_reads(monkeypatch, scan_page(PAGE_1, HEADER), scan_page(undated, [], balance="Batance"))
+    provider = BankPages()
+    result = run(user, scanned_pdf(2), provider)
+
+    assert provider.asked == []
+    assert len(lines(result)) == 4
+    assert lines(result)[2] == ("Customer transfer", None, Decimal("450.00"))
+    assert result.structured_data["extraction"]["quality"]["status"] == "extraction_success"
+
+
+def test_a_speck_under_an_amount_column_does_not_hide_the_row(user, monkeypatch) -> None:
+    specked = [PAGE_1[0], PAGE_1[1], ("Mar 5", "Rent payment", "1,000.00", ",", "700.00")]
+    ocr_reads(monkeypatch, scan_page(specked, HEADER), scan_page(PAGE_2, []))
+    provider = BankPages()
+    result = run(user, scanned_pdf(2), provider)
+
+    assert provider.asked == []
+    assert ("Rent payment", Decimal("1000.00"), None) in lines(result)
+    assert len(lines(result)) == 4
+
+
+def test_an_amount_inside_a_description_is_not_a_row(user, monkeypatch) -> None:
+    """ "Service fee 4 items @ 0.75" on the line above its amount: one row of 3.00."""
+    page_1 = [
+        *PAGE_1,
+        ("Mar 6", "Service fee 4 items @ 0.75", "", "", ""),
+        ("", "", "3.00", "", "697.00"),
+    ]
+    page_2 = [
+        ("Mar 9", "Customer transfer", "", "450,00", "1,147.00"),
+        ("Mar 31", "Monthly fee", "12.50", "", "1,134.50"),
+    ]
+    ocr_reads(monkeypatch, scan_page(page_1, HEADER), scan_page(page_2, []))
+    provider = BankPages()
+    result = run(user, scanned_pdf(2), provider)
+
+    assert provider.asked == []
+    found = lines(result)
+    fee = next(line for line in found if line[1] == Decimal("3.00"))
+    assert "Service fee 4 items @ 0.75" in fee[0]
+    assert len(found) == 5
+    assert all(debit != Decimal("0.75") for _, debit, _ in found)
+
+
+@pytest.mark.parametrize(
+    ("read", "heading", "close"),
+    [
+        ("batance", "balance", True),  # one letter changed
+        ("balanc", "balance", True),  # one left out
+        ("depossits", "deposits", True),  # one added
+        ("balances", "balance", True),
+        ("batanee", "balance", False),  # two changed
+        ("dote", "date", False),  # short words must match exactly
+        ("balance", "balance", False),  # exact matches are found without this
+    ],
+)
+def test_one_letter_off(read: str, heading: str, close: bool) -> None:
+    assert bank_layout._one_letter_off(read, heading) is (close and read != heading)
+
+
+def test_digital_headings_are_matched_exactly() -> None:
+    headings = {"balance": ["Balance"], "debit": ["Debit"], "credit": ["Credit"]}
+    line = [
+        bank_layout.Word("Date", 40, 60),
+        bank_layout.Word("Debit", 300, 330),
+        bank_layout.Word("Credit", 390, 420),
+        bank_layout.Word("Batance", 500, 540),
+    ]
+    headings["date"] = ["Date"]
+    assert bank_layout.heading_columns(line, headings) is None
+    assert bank_layout.heading_columns(line, headings, fuzzy=True) is not None

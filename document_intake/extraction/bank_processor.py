@@ -27,6 +27,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict
 
 from . import statement_processor as card
+from .bank_layout import DESCRIPTION_ONLY
 from .parsing import ParseError, parse_printed_amount, parse_printed_date, year_for
 
 ZERO = Decimal("0.00")
@@ -262,7 +263,9 @@ def rows_from_text(pages: Sequence[str]) -> ReadStatement | None:
         extra = 0  # continuation lines added to ``last``
         added: list[tuple[BankRow, str]] = []
         for raw_line in page.splitlines():
-            line = _date_last(raw_line.strip())
+            text_only = raw_line.startswith(DESCRIPTION_ONLY)
+            line = raw_line.replace(DESCRIPTION_ONLY, "").strip()
+            line = line if text_only else _date_last(line)
             if not line:
                 continue
             if _is_header(line):
@@ -273,7 +276,7 @@ def rows_from_text(pages: Sequence[str]) -> ReadStatement | None:
                 continue
             match = _DATE_START.match(line)
             rest = line[match.end() :] if match else line
-            description, slots = _trailing(rest)
+            description, slots = (rest, []) if text_only else _trailing(rest)
             if not slots:
                 if (
                     in_table
