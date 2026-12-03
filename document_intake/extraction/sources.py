@@ -6,6 +6,7 @@ import io
 import logging
 import re
 import subprocess
+from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Any
 
@@ -127,8 +128,9 @@ def read_pdf_chars(data: bytes) -> list[list[dict[str, Any]]]:
         raise ExtractionError("The PDF is encrypted or cannot be read.") from exc
 
 
-def ocr_page(png: bytes) -> str:
-    """Text of one page image, read by Tesseract. Raises OSError / SubprocessError."""
+def ocr_page(png: bytes, mode: int | None = None) -> str:
+    """Text of one page image, read by Tesseract in page segmentation ``mode`` (default
+    OCR_PAGE_MODE). Raises OSError / SubprocessError."""
     command = [
         str(intake_settings.OCR_COMMAND),
         "stdin",
@@ -136,7 +138,7 @@ def ocr_page(png: bytes) -> str:
         "-l",
         str(intake_settings.OCR_LANGUAGES),
         "--psm",
-        str(intake_settings.OCR_PAGE_MODE),
+        str(intake_settings.OCR_PAGE_MODE if mode is None else mode),
     ]
     done = subprocess.run(  # noqa: S603 - fixed argument list from settings, no shell
         command,
@@ -153,10 +155,6 @@ def ocr_pdf_words(data: bytes) -> list[list[dict[str, Any]]]:
     points (``ocr_layout``), for the column reader. Pages are rendered at OCR_DPI, sharper
     than the images sent to the vision model. Raises OSError / SubprocessError when
     Tesseract cannot run, ExtractionError for an unreadable PDF."""
-    try:
-        pdf = pdfium.PdfDocument(data)
-    except pdfium.PdfiumError as exc:
-        raise ExtractionError("The PDF is encrypted or cannot be read.") from exc
     dpi = int(intake_settings.OCR_DPI)
     command = [
         str(intake_settings.OCR_COMMAND),
@@ -169,6 +167,25 @@ def ocr_pdf_words(data: bytes) -> list[list[dict[str, Any]]]:
         "tsv",
     ]
     pages = []
+    for png in _pdf_pngs(data, dpi):
+        done = subprocess.run(  # noqa: S603 - fixed argument list from settings, no shell
+            command,
+            input=png,
+            capture_output=True,
+            timeout=float(intake_settings.OCR_TIMEOUT_SECONDS),
+            check=True,
+        )
+        pages.append(ocr_layout.words_from_tsv(done.stdout.decode("utf-8", "replace"), dpi))
+    return pages
+
+
+def _pdf_pngs(data: bytes, dpi: int) -> Iterator[bytes]:
+    """Each page of a scanned PDF as PNG at ``dpi``, full size, one page at a time.
+    Raises ExtractionError (unreadable PDF) or DocumentTooLarge (MAX_VISION_PAGES)."""
+    try:
+        pdf = pdfium.PdfDocument(data)
+    except pdfium.PdfiumError as exc:
+        raise ExtractionError("The PDF is encrypted or cannot be read.") from exc
     try:
         _check_vision_pages(len(pdf))
         for index in range(len(pdf)):
@@ -178,17 +195,15 @@ def ocr_pdf_words(data: bytes) -> list[list[dict[str, Any]]]:
                 page.render(scale=dpi / 72).to_pil().save(out, format="PNG")
             finally:
                 page.close()
-            done = subprocess.run(  # noqa: S603 - fixed argument list from settings, no shell
-                command,
-                input=out.getvalue(),
-                capture_output=True,
-                timeout=float(intake_settings.OCR_TIMEOUT_SECONDS),
-                check=True,
-            )
-            pages.append(ocr_layout.words_from_tsv(done.stdout.decode("utf-8", "replace"), dpi))
+            yield out.getvalue()
     finally:
         pdf.close()
-    return pages
+
+
+# Before the amounts only the second OCR reading found. Not a row to any reader: no date
+# first, and the closing bracket ends it with a word, not an amount.
+EXTRA_AMOUNTS_LABEL = "[More amounts read by OCR:"
+_AMOUNT_WORD = re.compile(r"^[-+(]?\$?-?(?:\d{1,3}(?:,\d{3})+|\d+)\.\d{2}\)?-?$")
 
 
 def ocr_images(images: tuple[bytes, ...] | list[bytes]) -> str:
@@ -196,16 +211,48 @@ def ocr_images(images: tuple[bytes, ...] | list[bytes]) -> str:
     not installed or fails (the vision model's answer then stands alone)."""
     if not intake_settings.OCR_ENABLED or not images:
         return ""
+    return _ocr_text(iter(images))
+
+
+def ocr_pdf_text(data: bytes) -> str:
+    """A scanned PDF's pages read by OCR like ``ocr_images``, but rendered again at OCR_DPI:
+    the page images for the vision model can be small (900 px on an 8 GB GPU), too small for
+    Tesseract to read the amounts in a shaded summary box."""
+    if not intake_settings.OCR_ENABLED:
+        return ""
+    try:
+        return _ocr_text(_pdf_pngs(data, int(intake_settings.OCR_DPI)))
+    except (ExtractionError, DocumentTooLarge) as exc:
+        logger.warning("OCR skipped", extra={"error": type(exc).__name__})
+        return ""
+
+
+def _ocr_text(pngs: Iterator[bytes]) -> str:
     pages = []
     try:
-        for image in images:
-            pages.append(ocr_page(image))
+        for png in pngs:
+            pages.append(_read_page(png))
     except (OSError, subprocess.SubprocessError) as exc:
         logger.warning("OCR skipped", extra={"error": type(exc).__name__})
         return ""
     if not any(readable_chars(page) for page in pages):
         return ""
     return "\n\n".join(f"--- Page {i} ---\n{page}" for i, page in enumerate(pages, 1))
+
+
+def _read_page(png: bytes) -> str:
+    """One page in OCR_PAGE_MODE, then the amounts a second, sparse reading adds."""
+    text = ocr_page(png)
+    mode = int(intake_settings.OCR_AMOUNTS_PAGE_MODE or 0)
+    if not mode:
+        return text
+    seen = set(text.split())
+    extra = []
+    for word in ocr_page(png, mode).split():
+        if _AMOUNT_WORD.match(word) and word not in seen:
+            seen.add(word)
+            extra.append(word)
+    return f"{text.rstrip()}\n{EXTRA_AMOUNTS_LABEL} {' '.join(extra)} ]" if extra else text
 
 
 def _to_png(image: Image.Image) -> bytes:

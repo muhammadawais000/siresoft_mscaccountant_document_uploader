@@ -54,8 +54,12 @@ their own heading, without a minus), Scotia (reference number before the dates, 
 ## Scans and photos
 
 A scan or photo has no text layer. The vision model reads the image, and Tesseract OCR reads
-the same image separately; OCR's text is never sent to the model. The code then checks the
-model's numbers against OCR's text, as it does with a PDF's own text:
+the page separately; OCR's text is never sent to the model. A scanned PDF is rendered again
+for OCR at `OCR_DPI` (300), because the model's images can be small (`INTAKE_MAX_IMAGE_EDGE_PX`
+900 on an 8 GB GPU) and Tesseract then misses amounts in shaded summary boxes. Each page is
+read twice: in `OCR_PAGE_MODE` (4, lines kept), then in `OCR_AMOUNTS_PAGE_MODE` (11, sparse),
+whose extra amounts are added on one line "[More amounts read by OCR: ... ]" (0 turns it off).
+The code then checks the model's numbers against OCR's text, as it does with a PDF's own text:
 
 - an amount the OCR text does not show is flagged, and the statement needs review;
 - if OCR and the model disagree on a sign, OCR's is used and the statement needs review;

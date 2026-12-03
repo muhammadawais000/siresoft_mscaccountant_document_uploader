@@ -214,8 +214,9 @@ def build_report(
         f"Line {row.line_no} reads like a payment or refund, but the printed amount is a charge."
         for row in conflicts
     ]
+    source = "in the scan's OCR text" if ocr else "anywhere in the PDF"
     unverified = [
-        (key, f"{label} {value} is not printed anywhere in the PDF; check it on the statement.")
+        (key, f"{label} {value} is not printed {source}; check it on the statement.")
         for key, label, value in _not_in_text(fields, _model_summary(data), pages)
     ]
     warnings += [message for _, message in unverified]

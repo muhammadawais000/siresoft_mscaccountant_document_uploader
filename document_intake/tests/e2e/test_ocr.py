@@ -23,8 +23,10 @@ pytestmark = pytest.mark.django_db
 def fake_ocr(tmp_path, settings):
     """Point OCR_COMMAND at a script that answers each page with the next given text."""
 
-    def install(pages: list[str], exit_code: int = 0) -> None:
+    def install(pages: list[str], exit_code: int = 0, sparse: str = "") -> None:
+        """``sparse``: what the second reading (mode 11) answers for every page."""
         (tmp_path / "pages.json").write_text(json.dumps(pages))
+        (tmp_path / "sparse.txt").write_text(sparse)
         script = tmp_path / "fake-tesseract"
         script.write_text(
             f"#!{sys.executable}\n"
@@ -34,6 +36,9 @@ def fake_ocr(tmp_path, settings):
             "counter = here / 'n'\n"
             "n = int(counter.read_text()) if counter.exists() else 0\n"
             "sys.stdin.buffer.read()\n"
+            "if sys.argv[sys.argv.index('--psm') + 1] == '11':\n"
+            "    sys.stdout.write((here / 'sparse.txt').read_text())\n"
+            "    sys.exit(0)\n"
             "sys.stdout.write(pages[min(n, len(pages) - 1)])\n"
             "counter.write_text(str(n + 1))\n"
             f"sys.exit({exit_code})\n"
@@ -160,3 +165,76 @@ def test_ocr_and_model_disagree_on_a_sign(auth_client, user, fake_ocr) -> None:
     assert [r["amount"] for r in data["credits"]] == ["100.00"]  # OCR's "100.00-" was used
     assert data["status"] == "needs_review"
     assert any("OCR and the model disagree on the sign" in w for w in data["warnings"])
+
+
+# ------------------------------------------------------- sharper OCR for scanned PDFs
+
+
+def test_the_second_reading_adds_only_the_amounts_the_first_missed(fake_ocr) -> None:
+    fake_ocr(["NEW BALANCE $3,337.91"], sparse="NEW\nBALANCE\n$3,337.91\n$7,261.53\n$0.00\nAPR")
+    text = sources.ocr_images([make_image()])
+    assert text.splitlines()[1:] == [
+        "NEW BALANCE $3,337.91",
+        f"{sources.EXTRA_AMOUNTS_LABEL} $7,261.53 $0.00 ]",
+    ]
+
+
+def test_the_second_reading_can_be_turned_off(fake_ocr, settings) -> None:
+    fake_ocr(["NEW BALANCE $3,337.91"], sparse="$7,261.53")
+    settings.DOCUMENT_INTAKE = {**settings.DOCUMENT_INTAKE, "OCR_AMOUNTS_PAGE_MODE": 0}
+    assert "7,261.53" not in sources.ocr_images([make_image()])
+
+
+def test_a_scanned_pdf_is_read_by_ocr_at_its_own_resolution(monkeypatch, settings) -> None:
+    """Not the small page images the model gets (INTAKE_MAX_IMAGE_EDGE_PX)."""
+    from document_intake.tests.unit.test_sources import scanned_pdf
+
+    settings.DOCUMENT_INTAKE = {**settings.DOCUMENT_INTAKE, "OCR_DPI": 250}
+    rendered = []
+
+    def pngs(data: bytes, dpi: int):
+        rendered.append(dpi)
+        yield make_image()
+
+    def small_images(images):
+        raise AssertionError("OCR read the model's page images")
+
+    monkeypatch.setattr(sources, "_pdf_pngs", pngs)
+    monkeypatch.setattr(sources, "ocr_images", small_images)
+    monkeypatch.setattr(sources, "_read_page", lambda png: "TOTAL 113.00")
+    prepared = prepare_input(scanned_pdf(1), "application/pdf")
+    assert rendered == [250]
+    assert prepared.method == ExtractionMethod.VISION_OCR
+    assert "TOTAL 113.00" in prepared.ocr_text
+
+
+def test_an_unreadable_scan_for_ocr_leaves_the_model_alone(monkeypatch) -> None:
+    from document_intake.exceptions import ExtractionError
+
+    def broken(data: bytes, dpi: int):
+        raise ExtractionError("The PDF is encrypted or cannot be read.")
+        yield b""  # pragma: no cover
+
+    monkeypatch.setattr(sources, "_pdf_pngs", broken)
+    assert sources.ocr_pdf_text(b"%PDF") == ""
+
+
+def test_a_card_value_ocr_does_not_see_names_the_ocr_text(auth_client, user, fake_ocr) -> None:
+    missed = {1: page([])}
+    pages = copy.deepcopy(SCOTIA_PAGES)
+    pages[1]["summary"]["previous_balance"] = "-$212.34"  # misread
+    # OCR read no summary label, so the model's summary is the one in use (and checked).
+    rows = [x for x in SCOTIA_TEXT[0] if x[:3].isdigit() or x.startswith("SUB-TOTAL")]
+    fake_ocr(["\n".join(rows)])
+    doc = DocumentFactory(
+        uploaded_by=user,
+        content=make_image(),
+        mime_type="image/png",
+        original_filename="statement.png",
+        doc_type=DocType.CREDIT_CARD_STATEMENT,
+    )
+    run_extraction(doc.id, PageProvider(pages, missed))
+    data = auth_client.get(reverse("document_intake_api:document-result", args=[doc.id])).json()
+    flagged = [w for w in data["warnings"] if "212.34 is not printed" in w]
+    assert flagged, data["warnings"]
+    assert all("in the scan's OCR text" in w and "PDF" not in w for w in flagged)

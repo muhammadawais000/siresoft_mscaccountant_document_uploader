@@ -86,8 +86,9 @@ def prepare_input(data: bytes, mime_type: str) -> PreparedInput:
 
 def _vision(page_count: int, images: list[bytes], pdf: bytes = b"") -> PreparedInput:
     """Scans and photos: page images for the model, and OCR text to check it with. A
-    scanned PDF keeps its bytes, so its pages can be read again sharper (``ocr_pdf_words``)."""
-    ocr = sources.ocr_images(images)
+    scanned PDF keeps its bytes: OCR reads its pages rendered again, sharper than the
+    model's images (``ocr_pdf_text``, ``ocr_pdf_words``)."""
+    ocr = sources.ocr_pdf_text(pdf) if pdf else sources.ocr_images(images)
     method = ExtractionMethod.VISION_OCR if ocr else ExtractionMethod.VISION
     return PreparedInput(method, page_count, images=tuple(images), ocr_text=ocr, pdf=pdf)
 

@@ -101,9 +101,14 @@ DEFAULTS: dict[str, Any] = {
     "OCR_LANGUAGES": "eng",
     # Tesseract page segmentation mode; 4 keeps a statement's rows as lines.
     "OCR_PAGE_MODE": 4,
+    # A second reading of each page in this mode (11: sparse text, every word wherever it
+    # is) adds the amounts the first one missed, such as those in shaded summary boxes. They
+    # are only used to check the model's numbers. 0 turns the second reading off.
+    "OCR_AMOUNTS_PAGE_MODE": 11,
     "OCR_TIMEOUT_SECONDS": 60,
-    # Scans read for word positions (BANK_ROWS_FROM_OCR): rendered at this resolution, read
-    # in mode 6 (one block of text: a row's date, amounts and balance stay on one line).
+    # Scanned PDFs are rendered again for OCR at this resolution, sharper than the page
+    # images the vision model gets (INTAKE_MAX_IMAGE_EDGE_PX). Scans read for word positions
+    # (BANK_ROWS_FROM_OCR) use mode 6 (one block: a row's amounts stay on one line).
     "OCR_DPI": 300,
     "OCR_POSITIONS_PAGE_MODE": 6,
     # A PDF page counts as having a usable text layer above this many characters.
