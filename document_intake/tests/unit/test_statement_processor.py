@@ -445,3 +445,40 @@ def test_summary_labels(line, key, expected) -> None:
 )
 def test_header_dates(value, text, expected) -> None:
     assert sp._header_date(value, text) == expected
+
+
+# --------------------------------------------------------- credit limit, available credit
+
+
+@pytest.mark.parametrize(
+    ("lines", "limit", "available"),
+    [
+        (["Credit Limit $15,000.00", "Available Credit $11,662.09"], "$15,000.00", "$11,662.09"),
+        (["Account Limit: $ 10,000.00", "Available Credit: $ 3,011.59"], "$10,000.00", "$3,011.59"),
+        (["Interest 0.00 Limit $26,500.00", "Fees 0.00 Available $22,360.54"], "$26,500.00", None),
+        (["Cash advance limit $2,000.00", "Credit limit $9,000.00"], "$9,000.00", None),
+        (["Your limit is explained on the back."], None, None),
+    ],
+)
+def test_credit_limit_and_available_credit(lines, limit, available) -> None:
+    found = sp.read_summary(["\n".join(lines)])
+    assert found.get("credit_limit") == limit
+    if available is not None:
+        assert found.get("available_credit") == available
+
+
+def test_a_cash_advance_limit_is_not_the_credit_limit() -> None:
+    found = sp.read_summary(["Cash advance limit $2,000.00"])
+    assert "credit_limit" not in found
+    assert found["cash_advance_limit"] == "$2,000.00"
+
+
+def test_credit_limit_and_available_credit_are_stored_and_shown() -> None:
+    from document_intake.extraction.schemas import AMOUNT_KEYS, header_fields
+    from document_intake.models import DocType
+
+    keys = [key for key, _ in header_fields(DocType.CREDIT_CARD_STATEMENT)]
+    assert keys[-2:] == ["credit_limit", "available_credit"]
+    assert {"credit_limit", "available_credit"} <= AMOUNT_KEYS
+    merged = sp.merge_pages([], ["Credit Limit $15,000.00\nAvailable Credit $11,662.09"])
+    assert (merged["credit_limit"], merged["available_credit"]) == ("15000.00", "11662.09")

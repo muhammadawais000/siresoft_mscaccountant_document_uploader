@@ -13,6 +13,7 @@ from typing import Any
 from django.utils.module_loading import import_string
 
 from document_intake.conf import intake_settings
+from document_intake.exceptions import ExtractionError
 
 
 @dataclass(frozen=True)
@@ -41,6 +42,23 @@ class ModelResponse:
     output_tokens: int | None = None
 
 
+@dataclass(frozen=True)
+class ToolCall:
+    """A tool the model asked to run, with the arguments it chose."""
+
+    name: str
+    arguments: dict[str, Any]
+
+
+@dataclass(frozen=True)
+class ChatReply:
+    """One chat turn from the model: text, or tool calls to run first (or both)."""
+
+    content: str
+    tool_calls: tuple[ToolCall, ...]
+    model_name: str
+
+
 class ExtractionProvider(abc.ABC):
     """Returns JSON that validates against the request's schema, or raises.
 
@@ -58,6 +76,13 @@ class ExtractionProvider(abc.ABC):
     @abc.abstractmethod
     def model_for(self, *, vision: bool) -> str:
         """The model name that a request with this ``vision`` flag would use."""
+
+    def chat(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]]) -> ChatReply:
+        """One turn of a conversation that may call ``tools`` (the document chat).
+
+        Raises the same errors as ``complete_json``. Providers that cannot chat say so.
+        """
+        raise ExtractionError(f"The {self.name} provider cannot answer questions.")
 
 
 def get_provider() -> ExtractionProvider:

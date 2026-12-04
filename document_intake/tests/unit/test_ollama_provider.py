@@ -319,3 +319,65 @@ def test_connect_timeout_reports_unreachable() -> None:
     provider, _ = make_provider(hang)
     with pytest.raises(ProviderUnavailable, match=r"not reachable at http://ollama\.test"):
         provider.complete_json(request())
+
+
+# ------------------------------------------------------------------- document chat
+
+TOOLS = [{"type": "function", "function": {"name": "list_documents", "parameters": {}}}]
+
+
+def test_chat_sends_tools_to_the_text_model_and_reads_tool_calls() -> None:
+    def reply(r: httpx.Request) -> httpx.Response:
+        message = {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {"function": {"name": "list_documents", "arguments": {"search": "rbc"}}},
+                {"function": {"name": "document_facts", "arguments": '{"document": "x"}'}},
+                {"function": {"arguments": {}}},  # no name: dropped
+            ],
+        }
+        return httpx.Response(200, json={"message": message})
+
+    provider, seen = make_provider(reply)
+    answer = provider.chat([{"role": "user", "content": "hi"}], TOOLS)
+
+    body = json.loads(seen[0].content)
+    assert body["model"] == provider.model_for(vision=False)
+    assert body["tools"] == TOOLS
+    assert body["options"]["temperature"] == 0
+    assert "format" not in body
+    assert [(c.name, c.arguments) for c in answer.tool_calls] == [
+        ("list_documents", {"search": "rbc"}),
+        ("document_facts", {"document": "x"}),
+    ]
+    assert answer.content == ""
+
+
+def test_chat_answer_without_tools(settings) -> None:
+    settings.DOCUMENT_INTAKE = {**settings.DOCUMENT_INTAKE, "CHAT_MODEL": "chat-model"}
+    provider, seen = make_provider(lambda r: chat_reply("Two documents."))
+    answer = provider.chat([{"role": "user", "content": "hi"}], [])
+    body = json.loads(seen[0].content)
+    assert "tools" not in body
+    assert body["model"] == "chat-model"
+    assert (answer.content, answer.tool_calls, answer.model_name) == (
+        "Two documents.",
+        (),
+        "chat-model",
+    )
+
+
+def test_chat_with_a_model_without_tool_calling_says_so() -> None:
+    provider, _ = make_provider(
+        lambda r: httpx.Response(400, json={"error": "model does not support tools"})
+    )
+    with pytest.raises(ExtractionError, match="does not support tools"):
+        provider.chat([{"role": "user", "content": "hi"}], TOOLS)
+
+
+def test_chat_is_not_retried() -> None:
+    provider, seen = make_provider(lambda r: httpx.Response(503, json={"error": "busy"}))
+    with pytest.raises(ProviderUnavailable):
+        provider.chat([{"role": "user", "content": "hi"}], TOOLS)
+    assert len(seen) == 1

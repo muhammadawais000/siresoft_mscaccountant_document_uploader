@@ -12,6 +12,9 @@ urlpatterns = [
     # Documents list
     path("", views.document_list, name="document-list"),
     path("upload/", views.upload_documents, name="upload"),
+    # Ask about your documents
+    path("chat/", views.chat_page, name="chat"),
+    path("chat/ask/", views.chat_ask, name="chat-ask"),
     path("documents/delete/", views.delete_documents, name="delete-documents"),
     # Review page and its pieces
     path(doc, views.document_review, name="document-review"),

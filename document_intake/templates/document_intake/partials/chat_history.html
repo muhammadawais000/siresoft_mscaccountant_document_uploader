@@ -1,0 +1,2 @@
+{# The conversation so far, sent back with the next question. Replaced after every answer. #}
+<input type="hidden" name="history" id="chat-history" value="{{ history_json }}"{% if oob %} hx-swap-oob="true"{% endif %}>

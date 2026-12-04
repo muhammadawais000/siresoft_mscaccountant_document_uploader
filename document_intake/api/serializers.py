@@ -266,3 +266,32 @@ class ClarifySerializer(serializers.Serializer[None]):
 
 class MarkDuplicateSerializer(serializers.Serializer[None]):
     duplicate_of = serializers.UUIDField(required=False, allow_null=True, default=None)
+
+
+class ChatTurnSerializer(serializers.Serializer[None]):
+    role = serializers.ChoiceField(choices=["user", "assistant"])
+    content = serializers.CharField(max_length=4000, trim_whitespace=True)
+
+
+class ChatRequestSerializer(serializers.Serializer[None]):
+    """One question about the user's documents, with the conversation so far (the client
+    keeps it; nothing is stored on the server)."""
+
+    message = serializers.CharField(max_length=2000)
+    history = ChatTurnSerializer(many=True, required=False, default=list)
+
+
+class ChatSourceSerializer(serializers.Serializer[None]):
+    tool = serializers.CharField()
+    arguments = serializers.DictField()
+    result = serializers.JSONField()
+
+
+class ChatAnswerSerializer(serializers.Serializer[None]):
+    answer = serializers.CharField()
+    model = serializers.CharField()
+    sources = ChatSourceSerializer(many=True)
+    unverified_numbers = serializers.ListField(
+        child=serializers.CharField(),
+        help_text="Numbers in the answer that nothing looked up contains: check them.",
+    )

@@ -86,6 +86,8 @@ Details: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 | `make check-ollama` | Verify Ollama and the configured models |
 
 API docs (signed in): `/api/v1/intake/docs/`. Schema: `/api/v1/intake/schema/`.
+"Ask about documents" (questions answered from the stored results with the Ollama text
+model): [docs/CHAT.md](docs/CHAT.md).
 
 ## Configuration
 

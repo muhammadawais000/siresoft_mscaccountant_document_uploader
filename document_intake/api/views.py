@@ -24,6 +24,7 @@ from rest_framework.response import Response
 from rest_framework.throttling import BaseThrottle
 from rest_framework.views import APIView
 
+from document_intake.exceptions import ExtractionError, MalformedModelOutput, ProviderUnavailable
 from document_intake.extraction import sources
 from document_intake.models import (
     AuditAction,
@@ -31,12 +32,23 @@ from document_intake.models import (
     ExtractedLine,
     ExtractionResult,
 )
-from document_intake.services import access, audit, export, lifecycle, query, review, upload
+from document_intake.services import (
+    access,
+    audit,
+    chat,
+    export,
+    lifecycle,
+    query,
+    review,
+    upload,
+)
 
 from .permissions import configured_permission_classes, configured_review_permission_classes
 from .serializers import (
     ApproveSerializer,
     AuditEntrySerializer,
+    ChatAnswerSerializer,
+    ChatRequestSerializer,
     ClarifySerializer,
     DocumentFilterSerializer,
     DocumentSerializer,
@@ -49,7 +61,7 @@ from .serializers import (
     PagesSerializer,
     RejectSerializer,
 )
-from .throttles import UploadRateThrottle
+from .throttles import ChatRateThrottle, UploadRateThrottle
 
 # Actions that change review data or status; guarded by REVIEW_PERMISSION_CLASSES too.
 REVIEW_ACTIONS = frozenset(
@@ -82,6 +94,50 @@ class HealthView(APIView):
     )
     def get(self, request: Request) -> Response:
         return Response({"status": "ok"})
+
+
+def chat_error(exc: Exception) -> tuple[int, str]:
+    """HTTP status and message for a question the model could not answer."""
+    if isinstance(exc, ProviderUnavailable):
+        return status.HTTP_503_SERVICE_UNAVAILABLE, f"The model is not available. {exc}"
+    if isinstance(exc, MalformedModelOutput):
+        return status.HTTP_502_BAD_GATEWAY, "The model gave an answer that could not be read."
+    return status.HTTP_502_BAD_GATEWAY, str(exc)
+
+
+@extend_schema(tags=["chat"])
+class ChatView(APIView):
+    """Ask about your documents. The model chooses what to look up; the numbers come from
+    the stored results (``services.chat``), and ``sources`` holds what was looked up."""
+
+    throttle_classes = [ChatRateThrottle]
+
+    def get_permissions(self) -> list[BasePermission]:
+        return [cls() for cls in configured_permission_classes()]
+
+    @extend_schema(request=ChatRequestSerializer, responses={200: ChatAnswerSerializer})
+    def post(self, request: Request) -> Response:
+        incoming = ChatRequestSerializer(data=request.data)
+        incoming.is_valid(raise_exception=True)
+        try:
+            answer = chat.ask(
+                request.user,
+                incoming.validated_data["message"],
+                incoming.validated_data["history"],
+            )
+        except ExtractionError as exc:  # ProviderUnavailable and MalformedModelOutput too
+            code, message = chat_error(exc)
+            return Response(
+                {"error": {"code": "chat_failed", "message": message, "details": {}}}, status=code
+            )
+        return Response(
+            {
+                "answer": answer.answer,
+                "model": answer.model,
+                "sources": answer.sources,
+                "unverified_numbers": answer.unverified_numbers,
+            }
+        )
 
 
 def _result_queryset() -> QuerySet[ExtractionResult]:

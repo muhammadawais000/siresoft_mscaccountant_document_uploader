@@ -1,0 +1,37 @@
+<div class="chat__msg chat__msg--user">{{ question|linebreaksbr }}</div>
+<div class="chat__msg chat__msg--bot">
+  <div>{{ answer|linebreaksbr }}</div>
+  {% if unverified %}
+  <p class="notice notice--warn chat__check">
+    Not found in the looked-up data: {{ unverified|join:", " }}. Check {{ unverified|length|pluralize:"it,them" }} on the document before using {{ unverified|length|pluralize:"it,them" }}.
+  </p>
+  {% endif %}
+  {% if sources %}
+  <details class="chat__sources">
+    <summary>What was looked up</summary>
+    {% for source in sources %}
+    <div class="chat__source">
+      <div class="chat__source-title">{{ source.title }}</div>
+      {% if source.rows %}
+      <dl class="chat__facts">
+        {% for label, value in source.rows %}<dt>{{ label }}</dt><dd>{{ value }}</dd>{% endfor %}
+      </dl>
+      {% endif %}
+      {% if source.table %}
+      <div class="table-wrap">
+        <table class="data-table">
+          <thead><tr>{% for column in source.columns %}<th scope="col">{{ column }}</th>{% endfor %}</tr></thead>
+          <tbody>
+            {% for row in source.table %}
+            <tr>{% for cell in row %}<td>{{ cell|default_if_none:"" }}</td>{% endfor %}</tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% endif %}
+    </div>
+    {% endfor %}
+  </details>
+  {% endif %}
+</div>
+{% include "document_intake/partials/chat_history.html" with oob=True %}

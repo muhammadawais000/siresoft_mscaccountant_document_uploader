@@ -1,0 +1,44 @@
+{% extends "document_intake/base.html" %}
+{% load static %}
+{% block title %}Ask about documents{% endblock %}
+{% block page_title %}Ask about documents{% endblock %}
+
+{% block content %}
+<section class="panel chat" aria-labelledby="chat-title">
+  <div class="panel__header">
+    <h2 class="panel__title" id="chat-title">Questions about your uploaded documents</h2>
+  </div>
+  <div class="panel__body">
+    {% if not enabled %}
+    <p class="notice notice--info">Questions are turned off on this server (CHAT_ENABLED).</p>
+    {% else %}
+    <div class="chat__log" id="chat-log" aria-live="polite">
+      <div class="chat__msg chat__msg--bot">
+        Ask about the documents you uploaded, for example
+        "How many transactions are in the RBC statement?",
+        "What are the total debits and credits?" or
+        "How much credit is left on the Visa card?"
+        The figures are read from the stored results; check them under each answer.
+      </div>
+    </div>
+    <form class="chat__form" id="chat-form"
+          hx-post="{% url 'document_intake:chat-ask' %}"
+          hx-target="#chat-log"
+          hx-swap="beforeend"
+          hx-indicator="#chat-thinking"
+          hx-disabled-elt="find button">
+      {% include "document_intake/partials/chat_history.html" with history_json="[]" %}
+      <label class="visually-hidden" for="chat-message">Your question</label>
+      <textarea class="input chat__input" id="chat-message" name="message" rows="2"
+                maxlength="2000" required placeholder="Ask a question (English or Roman Urdu)"></textarea>
+      <button class="btn btn--primary" type="submit">Ask</button>
+    </form>
+    <p class="chat__thinking htmx-indicator" id="chat-thinking" role="status">Looking it up…</p>
+    {% endif %}
+  </div>
+</section>
+{% endblock %}
+
+{% block scripts %}
+<script src="{% static 'document_intake/js/chat.js' %}"></script>
+{% endblock %}

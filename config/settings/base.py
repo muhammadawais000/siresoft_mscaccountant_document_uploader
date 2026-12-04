@@ -207,3 +207,6 @@ for _key, _var in (
 ):
     if env.str(_var, default=""):
         DOCUMENT_INTAKE[_key] = env.int(_var)
+# "Ask about documents": its own model (it needs tool calling). Empty: OLLAMA_TEXT_MODEL.
+if env.str("OLLAMA_CHAT_MODEL", default=""):
+    DOCUMENT_INTAKE["CHAT_MODEL"] = env.str("OLLAMA_CHAT_MODEL")

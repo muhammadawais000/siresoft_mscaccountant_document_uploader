@@ -27,6 +27,8 @@
         <div class="sidebar__section">Bookkeeping</div>
         <a class="sidebar__link" href="{% url 'document_intake:document-list' %}"
            {% if nav_active == 'documents' %}aria-current="page"{% endif %}>Documents</a>
+        <a class="sidebar__link" href="{% url 'document_intake:chat' %}"
+           {% if nav_active == 'chat' %}aria-current="page"{% endif %}>Ask about documents</a>
       </nav>
       {% if user.is_authenticated %}
       <div class="sidebar__footer">

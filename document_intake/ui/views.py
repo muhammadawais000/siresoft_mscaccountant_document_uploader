@@ -16,6 +16,7 @@ React portal). These pages do not use it.
 from __future__ import annotations
 
 import functools
+import json
 import uuid
 from collections.abc import Callable
 from typing import Any
@@ -40,7 +41,7 @@ from document_intake.api.permissions import (
     configured_permission_classes,
     configured_review_permission_classes,
 )
-from document_intake.api.throttles import UploadRateThrottle
+from document_intake.api.throttles import ChatRateThrottle, UploadRateThrottle
 from document_intake.conf import intake_settings
 from document_intake.exceptions import IntakeError
 from document_intake.extraction import sources
@@ -58,6 +59,7 @@ from document_intake.services import (
     access,
     audit,
     card_statement,
+    chat,
     export,
     lifecycle,
     query,
@@ -67,6 +69,7 @@ from document_intake.services import (
 )
 
 from . import activity, totals
+from .chat import source_view
 from .forms import ORDERINGS, FieldForm, FilterForm, LineForm
 
 PAGE_SIZE = 25
@@ -811,3 +814,47 @@ def activity_list(request: HttpRequest, pk: Any) -> HttpResponse:
         for e in entries
     ]
     return render(request, "document_intake/partials/activity.html", {"rows": rows})
+
+
+# ------------------------------------------------------------------- ask about documents
+
+
+@intake_view
+@require_GET
+def chat_page(request: HttpRequest) -> HttpResponse:
+    """Ask about your documents. The conversation lives in the page, not on the server."""
+    context = _page_context(enabled=bool(intake_settings.CHAT_ENABLED))
+    context["nav_active"] = "chat"
+    return render(request, "document_intake/chat.html", context)
+
+
+@intake_view
+@require_POST
+def chat_ask(request: HttpRequest) -> HttpResponse:
+    """One question: the answer, what was looked up, and the conversation so far."""
+    question = request.POST.get("message", "").strip()
+    try:
+        history = json.loads(request.POST.get("history") or "[]")
+    except json.JSONDecodeError:
+        history = []
+    history = chat.clean_history(history)
+    if not question:
+        return show_message(request, "Type a question.")
+    if not ChatRateThrottle().allow_request(request, None):  # type: ignore[arg-type]
+        return show_message(request, "Too many questions. Wait a minute and ask again.")
+    try:
+        answer = chat.ask(request.user, question, history)
+    except IntakeError as exc:
+        return show_message(request, f"No answer: {exc}")
+    history += [
+        {"role": "user", "content": question},
+        {"role": "assistant", "content": answer.answer},
+    ]
+    context = {
+        "question": question,
+        "answer": answer.answer,
+        "sources": [source_view(source) for source in answer.sources],
+        "unverified": answer.unverified_numbers,
+        "history_json": json.dumps(chat.clean_history(history)),
+    }
+    return render(request, "document_intake/partials/chat_turn.html", context)

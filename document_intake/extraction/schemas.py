@@ -123,6 +123,8 @@ CARD_PAGE_SCHEMA = _obj(
                 "adjustments": _PRINTED,
                 "other_charges": _PRINTED,
                 "other_credits": _PRINTED,
+                "credit_limit": _PRINTED,
+                "available_credit": _PRINTED,
             }
         ),
         "section_totals": {
@@ -245,6 +247,8 @@ CARD_HEADER_FIELDS: list[tuple[str, str]] = [
     ("statement_date", "Statement date"),
     ("payment_due_date", "Payment due date"),
     *HEADER_FIELDS["statement"][4:],
+    ("credit_limit", "Credit limit"),
+    ("available_credit", "Available credit"),
 ]
 
 
@@ -256,7 +260,17 @@ def header_fields(doc_type: str) -> list[tuple[str, str]]:
 
 # Field kinds drive normalisation (see parsing.py).
 AMOUNT_KEYS = frozenset(
-    {"subtotal", "gst", "hst", "pst", "total", "opening_balance", "closing_balance"}
+    {
+        "subtotal",
+        "gst",
+        "hst",
+        "pst",
+        "total",
+        "opening_balance",
+        "closing_balance",
+        "credit_limit",
+        "available_credit",
+    }
 )
 DATE_KEYS = frozenset(
     {

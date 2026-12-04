@@ -16,6 +16,7 @@ router.register("documents", views.DocumentViewSet, basename="document")
 
 urlpatterns = [
     path("health/", views.HealthView.as_view(), name="health"),
+    path("chat/", views.ChatView.as_view(), name="chat"),
     path("schema/", SpectacularAPIView.as_view(), name="schema"),
     path(
         "docs/",

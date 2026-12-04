@@ -22,7 +22,14 @@ import jsonschema
 from document_intake.conf import intake_settings
 from document_intake.exceptions import ExtractionError, MalformedModelOutput, ProviderUnavailable
 
-from .base import ExtractionProvider, ModelRequest, ModelResponse, conform
+from .base import (
+    ChatReply,
+    ExtractionProvider,
+    ModelRequest,
+    ModelResponse,
+    ToolCall,
+    conform,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -96,6 +103,45 @@ class OllamaProvider(ExtractionProvider):
             raise ExtractionError("Ollama call did not run.")
         raise last_error
 
+    def chat(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]]) -> ChatReply:
+        """One turn of the document chat, with Ollama's tool calling (text model).
+
+        Not retried: the person asking sees the error and can ask again.
+        """
+        model = str(intake_settings.CHAT_MODEL or "") or self.model_for(vision=False)
+        payload: dict[str, Any] = {
+            "model": model,
+            "stream": False,
+            "messages": messages,
+            "options": {"temperature": 0, "num_ctx": int(intake_settings.CHAT_NUM_CTX)},
+        }
+        if tools:
+            payload["tools"] = tools
+        body = self._send(payload, timeout=float(intake_settings.CHAT_TIMEOUT_SECONDS))
+        message = body.get("message") if isinstance(body, dict) else None
+        if not isinstance(message, dict):
+            raise MalformedModelOutput("Ollama response had no message.")
+        calls = []
+        for call in message.get("tool_calls") or []:
+            function = call.get("function") if isinstance(call, dict) else None
+            if not isinstance(function, dict) or not function.get("name"):
+                continue
+            arguments = function.get("arguments") or {}
+            if isinstance(arguments, str):  # some models send the arguments as JSON text
+                try:
+                    arguments = json.loads(arguments)
+                except json.JSONDecodeError:
+                    arguments = {}
+            calls.append(
+                ToolCall(str(function["name"]), arguments if isinstance(arguments, dict) else {})
+            )
+        content = message.get("content")
+        return ChatReply(
+            content=content if isinstance(content, str) else "",
+            tool_calls=tuple(calls),
+            model_name=model,
+        )
+
     def list_models(self) -> list[str]:
         """Names of the models pulled on the Ollama server (``GET /api/tags``)."""
         try:
@@ -145,8 +191,22 @@ class OllamaProvider(ExtractionProvider):
 
     def _post_chat(self, payload: dict[str, Any]) -> tuple[str, tuple[int | None, int | None]]:
         """The answer's text and its (prompt, output) token counts when Ollama gives them."""
+        body = self._send(payload)
         try:
-            response = self._client.post("/api/chat", json=payload)
+            content = body["message"]["content"]
+        except (KeyError, TypeError) as exc:
+            raise MalformedModelOutput("Ollama response had no message content.") from exc
+        if not isinstance(content, str) or not content.strip():
+            raise MalformedModelOutput("The model returned empty output.")
+        return content, (_count(body.get("prompt_eval_count")), _count(body.get("eval_count")))
+
+    def _send(self, payload: dict[str, Any], timeout: float | None = None) -> Any:
+        """``POST /api/chat`` and the decoded JSON body; Ollama's errors become ours."""
+        try:
+            if timeout is None:
+                response = self._client.post("/api/chat", json=payload)
+            else:
+                response = self._client.post("/api/chat", json=payload, timeout=timeout)
         except httpx.ConnectTimeout as exc:
             # No connection at all: point the operator at network / OLLAMA_HOST, not the model.
             raise ProviderUnavailable(f"Ollama is not reachable at {self.base_url}.") from exc
@@ -177,13 +237,9 @@ class OllamaProvider(ExtractionProvider):
             )
 
         try:
-            body = response.json()
-            content = body["message"]["content"]
-        except (ValueError, KeyError, TypeError) as exc:
+            return response.json()
+        except ValueError as exc:
             raise MalformedModelOutput("Ollama response had no message content.") from exc
-        if not isinstance(content, str) or not content.strip():
-            raise MalformedModelOutput("The model returned empty output.")
-        return content, (_count(body.get("prompt_eval_count")), _count(body.get("eval_count")))
 
     @staticmethod
     def _json_text(content: str) -> str:

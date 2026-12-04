@@ -660,3 +660,47 @@ details.panel[open] > summary::after { content: "▾"; }
     transition-duration: 1ms !important;
   }
 }
+
+/* ------------------------------------------------------------ Ask about documents */
+.chat__log {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+  max-height: 60vh;
+  overflow-y: auto;
+  padding-bottom: var(--sp-3);
+}
+.chat__msg {
+  max-width: 80ch;
+  padding: var(--sp-2) var(--sp-3);
+  border: 1px solid var(--c-border);
+  border-radius: 8px;
+  background: var(--c-surface-sunken);
+  line-height: var(--lh-base);
+}
+.chat__msg--user {
+  align-self: flex-end;
+  background: var(--c-info-bg);
+  border-color: var(--c-info-border);
+}
+.chat__form {
+  display: flex;
+  gap: var(--sp-2);
+  align-items: flex-end;
+  margin-top: var(--sp-3);
+}
+.chat__input { flex: 1; resize: vertical; min-height: 44px; }
+.chat__thinking { margin-top: var(--sp-2); color: var(--c-ink-muted); font-size: var(--fs-sm); }
+.chat__sources { margin-top: var(--sp-2); font-size: var(--fs-sm); }
+.chat__sources > summary { cursor: pointer; color: var(--c-accent); }
+.chat__source { margin-top: var(--sp-2); }
+.chat__source-title { font-weight: var(--fw-semibold); margin-bottom: var(--sp-1); }
+.chat__facts {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 2px var(--sp-3);
+  margin: 0;
+}
+.chat__facts dt { color: var(--c-ink-muted); }
+.chat__facts dd { margin: 0; font-variant-numeric: tabular-nums; }
+.chat__check { margin: var(--sp-2) 0 0; }

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from document_intake.models import DocType
 
-PROMPT_VERSION = "2026-11-29.1"
+PROMPT_VERSION = "2026-12-04.1"
 
 SYSTEM_PROMPT = """You extract data from Canadian accounting documents for a bookkeeper.
 Rules:
@@ -116,7 +116,9 @@ TASK_PROMPTS: dict[str, str] = {
         "purchases: they are not transactions. Return each transaction once.\n"
         "- section_totals: the TOTAL CREDITS and TOTAL DEBITS lines printed per card.\n"
         "- summary: the statement summary if it is on this page, every amount with its printed "
-        "sign. statement_date, period_start, period_end and payment_due_date as YYYY-MM-DD.\n"
+        "sign. statement_date, period_start, period_end and payment_due_date as YYYY-MM-DD. "
+        "credit_limit and available_credit only from lines labelled Credit limit and Available "
+        "credit (not the minimum payment).\n"
         "- The page may start in the middle of a card's section. A TOTAL line is not the end of "
         "the page: keep going.\n"
         "- rows_detected_in_text: how many transaction rows you see; rows_returned: how many you "

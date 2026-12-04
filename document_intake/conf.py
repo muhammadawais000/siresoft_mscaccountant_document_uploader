@@ -42,6 +42,17 @@ DEFAULTS: dict[str, Any] = {
     # checked afterwards. "format": Ollama's constrained decoding. With "format", models
     # closed the transactions list early on long statements (2 of 27 rows), so it is opt-in.
     "OLLAMA_SCHEMA_MODE": "prompt",
+    # Document chat ("ask about your documents"): the model picks tools, code reads the
+    # numbers from the database. Empty CHAT_MODEL: OLLAMA_TEXT_MODEL, else the vision model.
+    # The model needs tool calling (qwen2.5:7b has it).
+    "CHAT_ENABLED": True,
+    "CHAT_MODEL": "",
+    "CHAT_TIMEOUT_SECONDS": 120,
+    "CHAT_NUM_CTX": 8192,
+    "CHAT_MAX_TOOL_ROUNDS": 4,
+    "CHAT_MAX_HISTORY": 10,
+    "CHAT_MAX_ROWS": 25,
+    "CHAT_RATE": "30/minute",
     # In-call retries for transport errors / malformed JSON before the task-level retry.
     "OLLAMA_MAX_RETRIES": 2,
     "OLLAMA_RETRY_BACKOFF_SECONDS": 2.0,
@@ -150,6 +161,11 @@ DEFAULTS: dict[str, Any] = {
         "adjustments": ["adjustments"],
         "other_charges": ["other charges"],
         "other_credits": ["other credits"],
+        # Not used in any check. A bare "Limit" / "Available" (CIBC's side box) is matched
+        # only where an amount follows; a cash advance limit is kept apart.
+        "credit_limit": ["credit limit", "account limit", "card limit", "credit line", "limit"],
+        "available_credit": ["available credit", "credit available", "available"],
+        "cash_advance_limit": ["cash advance limit", "cash limit", "cash advance credit limit"],
     },
     # Bank statement summary labels, read from the PDF text like the card labels above.
     "BANK_SUMMARY_LABELS": {

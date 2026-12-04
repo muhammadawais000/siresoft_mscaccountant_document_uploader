@@ -50,6 +50,10 @@ class PrintedSummary(_Printed):
     adjustments: str | None = None
     other_charges: str | None = None
     other_credits: str | None = None
+    # Not part of any check: what the card allows, and what of it is still free.
+    credit_limit: str | None = None
+    available_credit: str | None = None
+    cash_advance_limit: str | None = None
 
 
 class PrintedSection(_Printed):
@@ -712,6 +716,8 @@ def merge_pages(answers: Sequence[tuple[int, PrintedPage]], pages: Sequence[str]
         "currency": summary["currency"],
         "opening_balance": _plain_amount(summary["previous_balance"]),
         "closing_balance": _plain_amount(summary["new_balance"]),
+        "credit_limit": _plain_amount(summary["credit_limit"]),
+        "available_credit": _plain_amount(summary["available_credit"]),
         "summary": summary,
         "summary_from_text": sorted(from_text),
         "summary_model": model_summary,

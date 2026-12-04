@@ -32,5 +32,6 @@ for _key in (
     "RENDER_DPI",
     "MAX_IMAGE_EDGE_PX",
     "OLLAMA_VISION_NUM_GPU",
+    "CHAT_MODEL",
 ):
     DOCUMENT_INTAKE.pop(_key, None)
