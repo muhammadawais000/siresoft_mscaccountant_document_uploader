@@ -246,8 +246,10 @@ def test_the_model_looks_up_then_answers_from_the_results(user, bank) -> None:
     assert first_messages[0]["role"] == "system"
     assert first_messages[-1] == {
         "role": "user",
-        "content": "Lakeshore ki total debits kitni hain?",
+        "content": "Lakeshore ki total debits kitni hain?\n"
+        f"[This question names: lakeshore-march.pdf (id {bank.pk})]",
     }
+    assert f"- {bank.pk} | lakeshore-march.pdf | Bank statement" in first_messages[0]["content"]
     assert {t["function"]["name"] for t in tools} == set(chat.RUNNERS)
     sent = model.turns[2][0]
     assert sent[-2]["role"] == "assistant"
@@ -659,3 +661,88 @@ def test_the_list_names_the_best_match(user, same_bank) -> None:
     found = chat.list_documents(user, search="RBC statement")
     assert found["count"] == 2
     assert found["best_match"]["file"] == "RBC statement.pdf"
+
+
+# ---------------------------------------------------- what a 7b model really sends
+
+
+@pytest.fixture
+def bmo_card(user):
+    return statement(
+        user,
+        "BMO CC.pdf",
+        DocType.CREDIT_CARD_STATEMENT,
+        {"institution_name": "BMO Bank of Montreal", "statement_period_end": "2026-01-14"},
+        [("2026-01-02", "AMAZON.CA", "20.00", None), ("2026-01-05", "PAYMENT", None, "20.00")],
+    )
+
+
+def test_a_name_with_words_the_model_added_is_still_found(user, same_bank, bmo_card) -> None:
+    # Seen on the server: the model asked for "bmo cc statement 2026-11".
+    assert chat.document_facts(user, "bmo cc statement 2026-11")["file"] == "BMO CC.pdf"
+    assert chat.document_facts(user, "Bank of Montreal credit card")["file"] == "BMO CC.pdf"
+
+
+def test_a_document_name_put_in_text_is_taken_as_the_document(user, same_bank, bmo_card) -> None:
+    # Seen on the server: find_transactions(text="BMO CC") found 0 rows.
+    found = chat.find_transactions(user, text="BMO CC")
+    assert (found["count"], found["document"]["file"]) == (2, "BMO CC.pdf")
+    assert chat.find_transactions(user, text="RBC statement")["count"] == 1
+    assert chat.find_transactions(user, text="amazon")["count"] == 1  # a real description
+
+
+def test_the_question_names_its_document_for_the_model(user, same_bank, bmo_card) -> None:
+    bank, _ = same_bank
+    model = Script(says("ok"))
+    chat.ask(user, "total transaction in RBC statement", provider=model)
+    assert model.turns[0][0][-1]["content"].endswith(f"(id {bank.pk})]")
+    model = Script(says("ok"))
+    chat.ask(user, "how many transaction in bmo cc", provider=model)
+    assert f"(id {bmo_card.pk})]" in model.turns[0][0][-1]["content"]
+    model = Script(says("ok"))
+    chat.ask(user, "how many documents?", provider=model)
+    assert "This question names" not in model.turns[0][0][-1]["content"]
+
+
+def test_no_match_lists_the_documents_there_are(user, same_bank) -> None:
+    error = chat.run_tool(user, ToolCall("document_facts", {"document": "scotia"}))["error"]
+    assert "RBC Visa.pdf" in error
+    assert "RBC statement.pdf" in error
+
+
+def test_dates_in_the_document_list_are_not_flagged(user, bmo_card) -> None:
+    model = Script(says("The BMO statement ends 2026-01-14."))
+    assert chat.ask(user, "when does it end?", provider=model).unverified_numbers == []
+
+
+def test_the_documents_argument_under_another_name_is_used(user, same_bank, bmo_card) -> None:
+    # Seen with qwen2.5: {"file": "BMO CC.pdf"} and group_by "merchant".
+    call = ToolCall("find_transactions", {"file": "BMO CC.pdf", "group_by": "merchant"})
+    found = chat.run_tool(user, call)
+    assert (found["count"], found["document"]["file"]) == (2, "BMO CC.pdf")
+    assert found["by_description"]
+
+
+def test_the_document_named_in_the_question_is_used_when_left_out(
+    user, same_bank, bmo_card
+) -> None:
+    model = Script(
+        calls(("find_transactions", {"doc_type": "credit_card_statement"})),
+        says("2 transactions."),
+    )
+    answer = chat.ask(user, "how many transaction in bmo cc", provider=model)
+    assert answer.sources[0]["result"]["count"] == 2  # not every card's rows
+    assert answer.documents == [{"id": str(bmo_card.pk), "file": "BMO CC.pdf"}]
+
+
+def test_a_follow_up_without_a_document_uses_the_last_one(user, same_bank, bmo_card) -> None:
+    history = [
+        {"role": "user", "content": "bmo cc rows?"},
+        {"role": "assistant", "content": f"2 rows.\n[Looked up: BMO CC.pdf (id {bmo_card.pk})]"},
+    ]
+    model = Script(calls(("find_transactions", {"kind": "debit"})), says("1 debit."))
+    answer = chat.ask(user, "and debits?", history=history, provider=model)
+    assert answer.sources[0]["result"]["document"]["file"] == "BMO CC.pdf"
+    model = Script(calls(("find_transactions", {"kind": "debit"})), says("2 debits."))
+    answer = chat.ask(user, "debits in all statements?", history=history, provider=model)
+    assert "document" not in answer.sources[0]["result"]

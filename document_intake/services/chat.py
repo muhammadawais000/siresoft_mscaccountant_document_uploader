@@ -59,8 +59,12 @@ SYSTEM_PROMPT = (
     "yourself: copy amounts, dates and counts exactly as a tool returns them.\n"
     "- Earlier answers end with [Looked up: file (id ...)]. A follow-up that names no other "
     "document is about the document looked up last: call the tool again with that id.\n"
-    "- When the question names a document loosely (a bank, a month, a file name), find it "
-    "first with list_documents, then ask document_facts or find_transactions with its id.\n"
+    "- The user's documents are listed below with their ids. Pass the id as the document "
+    "argument; never make up a file name or add a date to it. When the question ends with "
+    "[This question names: ...], use that id. If it is unclear which document is meant, "
+    "ask, naming the candidates.\n"
+    "- find_transactions: the document goes in document; text is only for words in the "
+    "transaction descriptions (a merchant such as Amazon), never the bank's name.\n"
     "- Totals, counts, largest or smallest, averages, by month, by day, by merchant or by "
     "card: find_transactions (filters, sort, group_by). Receipts and invoices across "
     "documents (spent at a vendor, tax paid, per month): receipt_totals. The balance on a "
@@ -321,7 +325,11 @@ def list_documents(
         documents = _of_type(documents, doc_type)
     if status:
         documents = documents.filter(status=status)
-    documents = _named(documents, search)
+    if search and not _named(documents, search).exists():
+        loose = [m["id"] for m in match_documents(user, search)]
+        documents = documents.filter(pk__in=loose)
+    else:
+        documents = _named(documents, search)
     start, end = _date(date_from, "date_from"), _date(date_to, "date_to")
     if start or end:
         dated = ExtractedField.objects.filter(
@@ -412,21 +420,81 @@ def _resolve(user: Any, reference: str) -> Document:
         document = documents.filter(pk=uuid.UUID(match.group())).first()
         if document is not None:
             return document
-    matches = list_documents(user, search=reference)["documents"]
+    matches = match_documents(user, reference)
     if not matches:
-        # "RBC chequing": the type words are rarely in the file or bank name.
-        core = [w for w in search_words(reference) if w not in CARD_WORDS | BANK_WORDS]
-        if core:
-            matches = list_documents(user, search=" ".join(core))["documents"]
-    if not matches:
-        raise ToolError(f"No document matches '{reference[:80]}'.")
-    matches = closest(reference, matches)
+        known = "; ".join(f"{b['id']} ({b['file']}, {b['type']})" for b in catalogue(user)[:10])
+        raise ToolError(
+            f"No document matches '{reference[:80]}'. The user's documents: {known or 'none'}."
+        )
     if len(matches) == 1:
         return documents.get(pk=matches[0]["id"])
     raise ToolError(
         "Several documents match; ask which one, or use an id: "
         + "; ".join(f"{m['id']} ({m['file']}, {m['period_end'] or m['uploaded']})" for m in matches)
     )
+
+
+# How many documents the name search looks through (newest first).
+MATCH_LIMIT = 500
+
+
+def _candidates(user: Any) -> list[dict[str, Any]]:
+    """Brief facts of the user's newest documents, newest first."""
+    page = list(access.visible_documents(user).order_by("-created_at")[:MATCH_LIMIT])
+    fields = _fields_of(page)
+    return [_brief(document, fields.get(document.pk, {})) for document in page]
+
+
+def catalogue(user: Any) -> list[dict[str, Any]]:
+    return _candidates(user)[: int(intake_settings.CHAT_MAX_ROWS)]
+
+
+def _name_words(brief: Mapping[str, Any]) -> set[str]:
+    name = f"{_stem(brief['file'])} {brief['institution'] or ''}".lower()
+    return set(re.findall(r"[^\W_]+", name))
+
+
+def _type_matches(word: str, brief: Mapping[str, Any]) -> bool:
+    if word in CARD_WORDS:
+        return bool(brief["type"] == DocType.CREDIT_CARD_STATEMENT.label)
+    if word in BANK_WORDS:
+        return bool(brief["type"] == DocType.BANK_STATEMENT.label)
+    return False
+
+
+def match_documents(
+    user: Any, text: str, candidates: list[dict[str, Any]] | None = None
+) -> list[dict[str, Any]]:
+    """The documents ``text`` names best, by the words of their file and bank / vendor
+    names; empty when no name word is in it.
+
+    Forgiving on purpose: the model writes "bmo cc statement 2026-11" for "BMO CC", so a
+    word that is in no name (a date it added) does not rule a document out. Each name word
+    found counts 2, a type word that fits ("cc", "visa"; "chequing", "bank") 1; the
+    highest score wins, and ties go to ``closest``.
+    """
+    words = set(search_words(text)) | (set(re.findall(r"[^\W_]+", text.lower())) & CARD_WORDS)
+    words |= set(re.findall(r"[^\W_]+", text.lower())) & BANK_WORDS
+    if words & CARD_WORDS:
+        words -= BANK_WORDS  # "BMO CC statement" is a card statement
+    if not words:
+        return []
+    scored = []
+    for brief in candidates if candidates is not None else _candidates(user):
+        names = _name_words(brief)
+        # "bank", "card" in a name ("Lakeshore Savings Bank") say little: type words
+        # count only towards the type.
+        hits = sum(2 for w in words if w in names and w not in CARD_WORDS | BANK_WORDS)
+        if not hits and _stem(brief["file"]) not in text.lower():
+            continue
+        if _stem(brief["file"]) in text.lower():
+            hits += 10
+        hits += sum(1 for w in words if _type_matches(w, brief))
+        scored.append((hits, brief))
+    if not scored:
+        return []
+    best = max(score for score, _ in scored)
+    return closest(text, [brief for score, brief in scored if score == best])
 
 
 def _money(value: Decimal) -> str:
@@ -662,6 +730,17 @@ def find_transactions(
     sort: str = "date",
     group_by: str = "",
 ) -> Any:
+    if text and not document:
+        # Small models put the document's name in "text" ("RBC statement"): when no
+        # description has those words but a document is named by them, use it.
+        in_descriptions = ExtractedLine.objects.filter(
+            result__in=_latest_results(access.visible_documents(user))
+        )
+        for word in str(text).split():
+            in_descriptions = in_descriptions.filter(description__icontains=word)
+        named_by_text = match_documents(user, text)
+        if not in_descriptions.exists() and len(named_by_text) == 1:
+            document, text = named_by_text[0]["id"], ""
     documents = access.visible_documents(user)
     named = None
     if document:
@@ -799,22 +878,61 @@ RUNNERS: dict[str, Callable[..., Any]] = {
 }
 
 
-def run_tool(user: Any, call: ToolCall) -> Any:
-    """The tool's result, or ``{"error": ...}`` for the model to read. Unknown arguments
-    are dropped (models sometimes add their own)."""
+# Names small models give arguments instead of ours (seen: "file" for "document").
+ARGUMENT_ALIASES = {
+    "document": (
+        "file",
+        "file_name",
+        "filename",
+        "document_id",
+        "doc_id",
+        "id",
+        "name",
+        "statement",
+        "document_name",
+    ),
+    "text": ("description", "merchant", "keyword", "query"),
+    "kind": ("type_of_transaction", "transaction_type"),
+}
+VALUE_ALIASES = {
+    "group_by": {"merchant": "description", "vendor": "description", "payee": "description"},
+    "kind": {"withdrawal": "debit", "deposit": "credit", "purchase": "debit", "payment": "credit"},
+    "sort": {"biggest": "largest", "highest": "largest", "lowest": "smallest", "date_asc": "date"},
+}
+
+
+def run_tool(user: Any, call: ToolCall, default_document: str = "") -> Any:
+    """The tool's result, or ``{"error": ...}`` for the model to read.
+
+    Small models get the arguments slightly wrong, so: an argument under another usual name
+    ("file") is taken as ours; a choice under another usual word ("merchant") is mapped; an
+    unknown argument or choice is dropped. ``default_document`` (the document code found
+    named in the question) is used when the model leaves the document out: without it a
+    question about one statement was answered over all of them.
+    """
     runner = RUNNERS.get(call.name)
     if runner is None:
         return {"error": f"There is no tool called {call.name[:40]}."}
     spec = next(t["function"] for t in TOOLS if t["function"]["name"] == call.name)
     allowed = spec["parameters"]["properties"]
+    given = dict(call.arguments)
+    for ours, others in ARGUMENT_ALIASES.items():
+        if ours in allowed and given.get(ours) in (None, ""):
+            alias = next((name for name in others if given.get(name) not in (None, "")), None)
+            if alias is not None and alias not in allowed:
+                given[ours] = given[alias]
     arguments = {}
-    for key, value in call.arguments.items():
+    for key, value in given.items():
         if key not in allowed or value in (None, ""):
             continue
         options = allowed[key].get("enum")
-        if options is not None and value not in options:
-            continue  # a made-up choice is ignored rather than failing the question
+        if options is not None:
+            value = VALUE_ALIASES.get(key, {}).get(str(value).lower(), value)
+            if value not in options:
+                continue  # a made-up choice is ignored rather than failing the question
         arguments[key] = value
+    if default_document and "document" in allowed and not arguments.get("document"):
+        arguments["document"] = default_document
     try:
         return runner(user, **arguments)
     except ToolError as exc:
@@ -838,8 +956,47 @@ def clean_history(history: Any) -> list[dict[str, str]]:
     return turns[-int(intake_settings.CHAT_MAX_HISTORY) :]
 
 
+def _listing(briefs: Sequence[Mapping[str, Any]], total: int) -> str:
+    """The user's documents for the system prompt, so the model passes ids, not guesses."""
+    if not briefs:
+        return "The user has no documents yet."
+    lines = [
+        f"The user's documents ({total}, newest {len(briefs)} shown; "
+        "pass the id as the document argument):"
+    ]
+    for b in briefs:
+        period = " to ".join(p for p in (b["period_start"], b["period_end"]) if p)
+        parts = [b["id"], b["file"], b["type"], b["institution"] or "", period, b["review_status"]]
+        lines.append("- " + " | ".join(part for part in parts if part))
+    return "\n".join(lines)
+
+
+_NOTE_IDS = re.compile(r"\[Looked up: ([^\]]*)\]")
+# A question with one of these words is about every document, not the last one.
+ALL_WORDS = frozenset(
+    {"all", "every", "each", "documents", "statements", "sab", "sare", "saare", "saari", "har"}
+)
+
+
+def _follow_up_document(question: str, turns: Sequence[Mapping[str, str]]) -> str:
+    """The one document the last answer looked up, for a follow-up that names none."""
+    if set(re.findall(r"[^\W_]+", question.lower())) & ALL_WORDS:
+        return ""
+    for turn in reversed(turns):
+        if turn["role"] != "assistant":
+            continue
+        note = _NOTE_IDS.search(turn["content"])
+        ids = _UUID.findall(note.group(1)) if note else []
+        return ids[0] if len(ids) == 1 else ""
+    return ""
+
+
 def _converse(
-    user: Any, provider: ExtractionProvider, messages: list[dict[str, Any]], sources: list[Any]
+    user: Any,
+    provider: ExtractionProvider,
+    messages: list[dict[str, Any]],
+    sources: list[Any],
+    default_document: str = "",
 ) -> tuple[str, str]:
     """Let the model look things up until it answers: (reply text, model name)."""
     model = ""
@@ -863,7 +1020,7 @@ def _converse(
             }
         )
         for call in calls:
-            result = run_tool(user, call)
+            result = run_tool(user, call, default_document)
             sources.append({"tool": call.name, "arguments": call.arguments, "result": result})
             messages.append({"role": "tool", "tool_name": call.name, "content": json.dumps(result)})
     return _LOOKED_UP_LINE.sub("", reply_text).strip(), model
@@ -904,12 +1061,19 @@ def ask(
     if not question:
         raise ExtractionError("Type a question.")
     provider = provider or get_provider()
-    system = SYSTEM_PROMPT.format(today=dt.date.today().isoformat())
+    candidates = _candidates(user)
+    listing = _listing(candidates[: int(intake_settings.CHAT_MAX_ROWS)], len(candidates))
+    system = SYSTEM_PROMPT.format(today=dt.date.today().isoformat()) + "\n\n" + listing
     turns = clean_history(history)
+    named = match_documents(user, question, candidates)
+    prompt = question
+    if len(named) == 1:
+        # Found by code, so the model need not guess the name or the id.
+        prompt += f"\n[This question names: {named[0]['file']} (id {named[0]['id']})]"
     messages: list[dict[str, Any]] = [
         {"role": "system", "content": system},
         *turns,
-        {"role": "user", "content": question},
+        {"role": "user", "content": prompt},
     ]
     sources: list[dict[str, Any]] = []
     started = time.monotonic()
@@ -917,9 +1081,10 @@ def ask(
 
     def check(text: str) -> list[str]:
         seen = json.dumps([source["result"] for source in sources])
-        return unverified_numbers(text, seen, *asked)
+        return unverified_numbers(text, seen, listing, *asked)
 
-    answer, model = _converse(user, provider, messages, sources)
+    default = named[0]["id"] if len(named) == 1 else _follow_up_document(question, turns)
+    answer, model = _converse(user, provider, messages, sources, default)
     unverified = check(answer)
     corrected = False
     if unverified:
@@ -928,7 +1093,7 @@ def ask(
             {"role": "assistant", "content": answer},
             {"role": "user", "content": CORRECTION.format(numbers=", ".join(unverified))},
         ]
-        second, model = _converse(user, provider, messages, sources)
+        second, model = _converse(user, provider, messages, sources, default)
         if second:
             answer, unverified = second, check(second)
     logger.info(
