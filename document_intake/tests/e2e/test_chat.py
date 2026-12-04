@@ -38,15 +38,18 @@ def statement(user, name, doc_type, fields, lines, status=DocumentStatus.NEEDS_R
     result = ExtractionResultFactory(document=document, version=1)
     for key, value in fields.items():
         ExtractedFieldFactory(result=result, key=key, value=value, normalized_value=value)
-    for number, (date, description, debit, credit) in enumerate(lines, 1):
+    for number, (date, description, debit, credit, *more) in enumerate(lines, 1):
+        balance, card = (*more, None, None)[:2]
         ExtractedLineFactory(
             result=result,
             line_no=number,
-            date=dt.date.fromisoformat(date),
+            date=dt.date.fromisoformat(date) if date else None,
             description=description,
             debit=Decimal(debit) if debit else None,
             credit=Decimal(credit) if credit else None,
             amount=Decimal(credit or 0) - Decimal(debit or 0),
+            balance=Decimal(balance) if balance else None,
+            card_last4=card or "",
         )
     return document
 
@@ -384,7 +387,10 @@ def test_an_empty_question_on_the_page_shows_a_message(client, user) -> None:
     ],
 )
 def test_numbers_no_tool_returned_are_flagged(user, bank, answer, unverified) -> None:
-    model = Script(calls(("document_facts", {"document": str(bank.pk)})), says(answer))
+    # A model that repeats itself when asked to check: the numbers stay flagged.
+    model = Script(
+        calls(("document_facts", {"document": str(bank.pk)})), says(answer), says(answer)
+    )
     assert chat.ask(user, "debits?", provider=model).unverified_numbers == unverified
 
 
@@ -395,7 +401,11 @@ def test_a_number_from_the_question_is_not_flagged(user) -> None:
 
 def test_a_made_up_number_is_shown_as_unchecked(client, user, monkeypatch) -> None:
     client.force_login(user)
-    model = Script(calls(("document_facts", {"document": "no such"})), says("Debits are 0."))
+    model = Script(
+        calls(("document_facts", {"document": "no such"})),
+        says("Debits are 0."),
+        says("Debits are 0."),
+    )
     monkeypatch.setattr(chat, "get_provider", lambda: model)
     turn = client.post(reverse("document_intake:chat-ask"), {"message": "debits?"}, **HTMX)
     assert b"Not found in the looked-up data: 0" in turn.content
@@ -404,3 +414,248 @@ def test_a_made_up_number_is_shown_as_unchecked(client, user, monkeypatch) -> No
 def test_a_document_named_loosely_is_still_found(user, bank) -> None:
     assert chat.search_words("the Lakeshore_march statement.pdf") == ["lakeshore", "march"]
     assert chat.document_facts(user, "Lakeshore-statement")["file"] == "lakeshore-march.pdf"
+
+
+# ------------------------------------------------------------------- follow-up questions
+
+
+def test_the_answer_remembers_the_document_it_was_about(user, bank) -> None:
+    model = Script(calls(("document_facts", {"document": "lakeshore"})), says("Debits 1012.50"))
+    answer = chat.ask(user, "Lakeshore debits?", provider=model)
+    assert answer.documents == [{"id": str(bank.pk), "file": "lakeshore-march.pdf"}]
+    entry = chat.history_entry(answer)
+    assert entry["content"].startswith("Debits 1012.50\n")
+    assert entry["content"].endswith(f"[Looked up: lakeshore-march.pdf (id {bank.pk})]")
+
+
+def test_a_follow_up_sees_which_document_came_before(user, bank) -> None:
+    first = chat.ask(
+        user,
+        "Lakeshore debits?",
+        provider=Script(calls(("document_facts", {"document": str(bank.pk)})), says("1012.50")),
+    )
+    history = [{"role": "user", "content": "Lakeshore debits?"}, chat.history_entry(first)]
+    model = Script(calls(("document_facts", {"document": str(bank.pk)})), says("Credits 1650.00"))
+    answer = chat.ask(user, "and credits?", history=history, provider=model)
+    sent = model.turns[0][0]
+    assert str(bank.pk) in sent[2]["content"]  # the note reaches the model
+    assert answer.unverified_numbers == []
+
+
+def test_numbers_from_an_earlier_answer_must_be_looked_up_again(user, bank) -> None:
+    history = [
+        {"role": "user", "content": "closing balance?"},
+        {"role": "assistant", "content": "The closing balance is 14567.89."},
+    ]
+    model = Script(
+        says("Closing balance 14567.89."),  # from memory, no tool: asked to check
+        calls(("document_facts", {"document": str(bank.pk)})),
+        says("The closing balance is 1137.50."),
+    )
+    answer = chat.ask(user, "and the closing balance?", history=history, provider=model)
+    assert answer.answer == "The closing balance is 1137.50."
+    assert answer.unverified_numbers == []
+    correction = model.turns[1][0][-1]["content"]
+    assert "14567.89" in correction
+    assert model.turns[1][1]  # tools are offered again
+
+
+def test_a_note_the_model_copies_into_its_answer_is_removed(user) -> None:
+    model = Script(says("Nothing found.\n[Looked up: x.pdf (id 1)]"))
+    assert chat.ask(user, "?", provider=model).answer == "Nothing found."
+
+
+def test_api_returns_the_turn_to_keep(auth_client, bank, monkeypatch) -> None:
+    model = Script(calls(("document_facts", {"document": str(bank.pk)})), says("4 rows."))
+    monkeypatch.setattr(chat, "get_provider", lambda: model)
+    body = auth_client.post(CHAT_API, {"message": "rows?"}, format="json").json()
+    assert body["documents"] == [{"id": str(bank.pk), "file": "lakeshore-march.pdf"}]
+    assert body["history_entry"]["role"] == "assistant"
+    assert str(bank.pk) in body["history_entry"]["content"]
+
+
+def test_the_page_keeps_the_note_in_the_history(client, user, bank, monkeypatch) -> None:
+    client.force_login(user)
+    model = Script(calls(("document_facts", {"document": str(bank.pk)})), says("4 rows."))
+    monkeypatch.setattr(chat, "get_provider", lambda: model)
+    turn = client.post(reverse("document_intake:chat-ask"), {"message": "rows?"}, **HTMX)
+    assert f"id {bank.pk}".encode() in turn.content  # in the hidden history input
+
+
+# ------------------------------------------------------------------- more questions
+
+
+@pytest.fixture
+def chequing(user):
+    return statement(
+        user,
+        "maple-chequing-may.pdf",
+        DocType.BANK_STATEMENT,
+        {
+            "institution_name": "Maple Trust",
+            "statement_period_start": "2026-05-01",
+            "statement_period_end": "2026-05-31",
+            "opening_balance": "100.00",
+            "closing_balance": "640.00",
+        },
+        [
+            ("2026-05-02", "TIM HORTONS #1201 TORONTO", "5.00", None, "95.00"),
+            ("2026-05-02", "Payroll", None, "800.00", "895.00"),
+            ("2026-05-10", "TIM HORTONS #77 OTTAWA", "15.00", None, "880.00"),
+            ("2026-05-20", "Hydro bill", "240.00", None, "640.00"),
+        ],
+    )
+
+
+def test_bank_facts_have_extremes_and_balances(user, chequing) -> None:
+    facts = chat.document_facts(user, str(chequing.pk))
+    assert facts["largest_debit"]["debit"] == "240.00"
+    assert facts["largest_credit"]["credit"] == "800.00"
+    assert facts["lowest_balance"] == {"balance": "95.00", "date": "2026-05-02"}
+    assert facts["highest_balance"] == {"balance": "895.00", "date": "2026-05-02"}
+    assert facts["first_transaction_date"] == "2026-05-02"
+    assert facts["last_transaction_date"] == "2026-05-20"
+
+
+def test_transactions_by_merchant_month_and_size(user, chequing) -> None:
+    by_merchant = chat.find_transactions(user, str(chequing.pk), group_by="description")
+    tims = next(g for g in by_merchant["by_description"] if g["description"] == "TIM HORTONS")
+    assert (tims["count"], tims["total_debits"]) == (2, "20.00")
+    by_month = chat.find_transactions(user, str(chequing.pk), group_by="month")
+    assert by_month["by_month"][0]["month"] == "2026-05"
+    biggest = chat.find_transactions(user, str(chequing.pk), kind="debit", sort="largest")
+    assert biggest["transactions"][0]["debit"] == "240.00"
+    assert biggest["average_debit"] == "86.67"
+    assert biggest["smallest_debit"]["debit"] == "5.00"
+    assert biggest["document"]["file"] == "maple-chequing-may.pdf"
+
+
+def test_balance_on_a_date(user, chequing) -> None:
+    on = chat.balance_on_date(user, str(chequing.pk), "2026-05-15")
+    assert (on["balance"], on["as_printed_on"]) == ("880.00", "2026-05-10")
+    before = chat.balance_on_date(user, str(chequing.pk), "2026-05-01")
+    assert (before["balance"], before["as_printed_on"]) == ("100.00", "opening balance")
+    assert "outside" in chat.balance_on_date(user, str(chequing.pk), "2026-07-01")["note"]
+
+
+def test_balance_on_a_date_is_for_bank_statements(user, card) -> None:
+    call = ToolCall("balance_on_date", {"document": str(card.pk), "date": "2026-04-10"})
+    assert "bank statements only" in chat.run_tool(user, call)["error"]
+
+
+def test_card_facts_show_printed_summary_and_cards(user) -> None:
+    visa = statement(
+        user,
+        "two-cards.pdf",
+        DocType.CREDIT_CARD_STATEMENT,
+        {"closing_balance": "300.00", "minimum_payment": "10.00"},
+        [
+            ("2026-04-02", "GROCER", "100.00", None, None, "1111"),
+            ("2026-04-03", "FUEL", "200.00", None, None, "2222"),
+        ],
+    )
+    result = visa.latest_result()
+    result.structured_data = {"summary": {"interest": "$12.34", "fees": None}}
+    result.save()
+    facts = chat.document_facts(user, str(visa.pk))
+    assert facts["printed_summary"] == {"interest": "12.34"}
+    assert facts["values"]["minimum_payment"] == "10.00"
+    assert facts["per_card"]["2222"]["total_debits"] == "200.00"
+    one_card = chat.find_transactions(user, str(visa.pk), card_last4="**** 1111")
+    assert one_card["count"] == 1
+
+
+def test_receipts_are_added_up_by_vendor_and_month(user) -> None:
+    for name, vendor, date, total, gst in [
+        ("r1.jpg", "Corner Hardware", "2026-02-03", "11.30", "0.54"),
+        ("r2.jpg", "Corner Hardware", "2026-03-09", "22.60", "1.08"),
+        ("r3.jpg", "Bean Cafe", "2026-03-10", "5.65", None),
+    ]:
+        fields = {"vendor_name": vendor, "invoice_date": date, "total": total}
+        if gst:
+            fields["gst"] = gst
+        statement(user, name, DocType.RECEIPT, fields, [])
+    everything = chat.receipt_totals(user)
+    assert (everything["count"], everything["total"], everything["gst"]) == (3, "39.55", "1.62")
+    hardware = chat.receipt_totals(user, vendor="hardware", group_by="month")
+    assert [m["month"] for m in hardware["by_month"]] == ["2026-02", "2026-03"]
+    march = chat.receipt_totals(user, date_from="2026-03-01", date_to="2026-03-31")
+    assert (march["count"], march["total"]) == (2, "28.25")
+
+
+def test_receipt_facts_have_items_and_tax(user) -> None:
+    receipt = statement(
+        user,
+        "till.jpg",
+        DocType.RECEIPT,
+        {"vendor_name": "Bean Cafe", "total": "11.30", "gst": "0.50", "pst": "0.80"},
+        [(None, "Latte", None, None)],
+    )
+    facts = chat.document_facts(user, str(receipt.pk))
+    assert facts["total_tax"] == "1.30"
+    assert facts["line_items"][0]["description"] == "Latte"
+    assert "debit_count" not in facts
+
+
+def test_documents_by_period_and_counts(user, bank, card, chequing) -> None:
+    may = chat.list_documents(user, date_from="2026-05-01", date_to="2026-05-31")
+    assert [d["file"] for d in may["documents"]] == ["maple-chequing-may.pdf"]
+    everything = chat.list_documents(user)
+    assert everything["count"] == 3
+    assert sum(everything["by_review_status"].values()) == 3
+
+
+def test_a_made_up_choice_is_ignored(user, chequing) -> None:
+    call = ToolCall("find_transactions", {"document": str(chequing.pk), "sort": "biggest"})
+    assert chat.run_tool(user, call)["count"] == 4
+
+
+# ------------------------------------------------------- the same bank, two documents
+
+
+@pytest.fixture
+def same_bank(user):
+    bank = statement(
+        user,
+        "RBC statement.pdf",
+        DocType.BANK_STATEMENT,
+        {"institution_name": "RBC", "opening_balance": "100.00"},
+        [("2026-01-02", "Deposit", None, "5.00")],
+    )
+    visa = statement(
+        user,
+        "RBC Visa.pdf",
+        DocType.CREDIT_CARD_STATEMENT,
+        {"institution_name": "RBC"},
+        [("2026-01-03", "Coffee", "4.00", None)],
+    )
+    return bank, visa
+
+
+@pytest.mark.parametrize(
+    ("reference", "expected"),
+    [
+        ("RBC statement", "RBC statement.pdf"),
+        ("RBC statement.pdf", "RBC statement.pdf"),
+        ("the RBC statement", "RBC statement.pdf"),
+        ("RBC bank", "RBC statement.pdf"),
+        ("RBC chequing", "RBC statement.pdf"),
+        ("RBC Visa", "RBC Visa.pdf"),
+        ("RBC credit card", "RBC Visa.pdf"),
+    ],
+)
+def test_the_document_meant_is_chosen_among_the_same_bank(
+    user, same_bank, reference, expected
+) -> None:
+    assert chat.document_facts(user, reference)["file"] == expected
+
+
+def test_only_rbc_is_still_asked_about(user, same_bank) -> None:
+    call = ToolCall("document_facts", {"document": "RBC"})
+    assert "Several documents match" in chat.run_tool(user, call)["error"]
+
+
+def test_the_list_names_the_best_match(user, same_bank) -> None:
+    found = chat.list_documents(user, search="RBC statement")
+    assert found["count"] == 2
+    assert found["best_match"]["file"] == "RBC statement.pdf"

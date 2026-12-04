@@ -54,6 +54,7 @@ class PrintedSummary(_Printed):
     credit_limit: str | None = None
     available_credit: str | None = None
     cash_advance_limit: str | None = None
+    minimum_payment: str | None = None
 
 
 class PrintedSection(_Printed):
@@ -718,6 +719,7 @@ def merge_pages(answers: Sequence[tuple[int, PrintedPage]], pages: Sequence[str]
         "closing_balance": _plain_amount(summary["new_balance"]),
         "credit_limit": _plain_amount(summary["credit_limit"]),
         "available_credit": _plain_amount(summary["available_credit"]),
+        "minimum_payment": _plain_amount(summary["minimum_payment"]),
         "summary": summary,
         "summary_from_text": sorted(from_text),
         "summary_model": model_summary,

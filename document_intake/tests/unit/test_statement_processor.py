@@ -478,7 +478,18 @@ def test_credit_limit_and_available_credit_are_stored_and_shown() -> None:
     from document_intake.models import DocType
 
     keys = [key for key, _ in header_fields(DocType.CREDIT_CARD_STATEMENT)]
-    assert keys[-2:] == ["credit_limit", "available_credit"]
-    assert {"credit_limit", "available_credit"} <= AMOUNT_KEYS
-    merged = sp.merge_pages([], ["Credit Limit $15,000.00\nAvailable Credit $11,662.09"])
+    assert keys[-3:] == ["credit_limit", "available_credit", "minimum_payment"]
+    assert {"credit_limit", "available_credit", "minimum_payment"} <= AMOUNT_KEYS
+    merged = sp.merge_pages(
+        [],
+        ["Credit Limit $15,000.00\nAvailable Credit $11,662.09\nMinimum Payment Due $10.00"],
+    )
     assert (merged["credit_limit"], merged["available_credit"]) == ("15000.00", "11662.09")
+    assert merged["minimum_payment"] == "10.00"
+
+
+@pytest.mark.parametrize(
+    "line", ["Minimum Payment Due $10.00", "Minimum amount due: $ 10.00", "Minimum Payment 10.00"]
+)
+def test_minimum_payment_is_read(line) -> None:
+    assert sp.read_summary([line]).get("minimum_payment") in ("$10.00", "$ 10.00", "10.00")

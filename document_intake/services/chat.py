@@ -21,13 +21,14 @@ import time
 import uuid
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from decimal import Decimal, InvalidOperation
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Any
 
 from django.db.models import OuterRef, Q, QuerySet, Subquery
 
 from document_intake.conf import intake_settings
 from document_intake.exceptions import ExtractionError
+from document_intake.extraction import parsing
 from document_intake.models import (
     DocType,
     Document,
@@ -47,22 +48,40 @@ ROLES = ("user", "assistant")
 MAX_MESSAGE_CHARS = 2000
 MAX_TOOL_CALLS_PER_ROUND = 5
 NO_ANSWER = "I could not find an answer to that in your documents."
+CENT = Decimal("0.01")
+STATEMENT_TYPES = (DocType.BANK_STATEMENT, DocType.CREDIT_CARD_STATEMENT)
 
 SYSTEM_PROMPT = (
     "You answer questions about the documents a client uploaded to an accounting firm: bank "
     "statements, credit card statements, receipts and invoices. Today is {today}.\n"
-    "- Look facts up with the tools. Never guess a number and never add numbers up yourself: "
-    "copy amounts, dates and counts exactly as a tool returns them.\n"
+    "- Look facts up with the tools for every question, also for a follow-up: an earlier "
+    "answer is not a source. Never guess a number and never add, subtract or average numbers "
+    "yourself: copy amounts, dates and counts exactly as a tool returns them.\n"
+    "- Earlier answers end with [Looked up: file (id ...)]. A follow-up that names no other "
+    "document is about the document looked up last: call the tool again with that id.\n"
     "- When the question names a document loosely (a bank, a month, a file name), find it "
     "first with list_documents, then ask document_facts or find_transactions with its id.\n"
+    "- Totals, counts, largest or smallest, averages, by month, by day, by merchant or by "
+    "card: find_transactions (filters, sort, group_by). Receipts and invoices across "
+    "documents (spent at a vendor, tax paid, per month): receipt_totals. The balance on a "
+    "day: balance_on_date.\n"
     "- If a tool returns an error or nothing, say so plainly.\n"
-    "- If a document's review_status is not approved, say its figures are not reviewed yet.\n"
+    "- If a document's review_status is not approved, still give its figures, then add that "
+    "they are not reviewed yet.\n"
     "- Bank statements: debits are money out, credits are money in. Credit cards: debits are "
-    "purchases and charges, credits are payments and refunds.\n"
+    "purchases and charges, credits are payments and refunds; the closing balance is the "
+    "amount owed. A value marked calculated is not printed: say so.\n"
     "- If no tool found the document or the value, do not give a number: say it was not "
     "found and ask which document is meant.\n"
     "- Reply briefly, in the language of the question (English, Urdu or Roman Urdu)."
 )
+CORRECTION = (
+    "These numbers in your answer were not returned by any tool: {numbers}. Look them up "
+    "now with the tools and answer the question again, using only numbers the tools return. "
+    "If the tools do not have it, say it was not found."
+)
+LOOKED_UP = "[Looked up: {documents}]"
+_LOOKED_UP_LINE = re.compile(r"^\s*\[Looked up:[^\]]*\]\s*$", re.M)
 
 
 @dataclass
@@ -73,6 +92,25 @@ class ChatAnswer:
     # Numbers in the answer that no tool returned (nor the question): the model may have
     # made them up. Shown with the answer so a person checks them.
     unverified_numbers: list[str] = field(default_factory=list)
+    # The documents the tools read ({"id", "file"}), so a follow-up question can name them.
+    documents: list[dict[str, str]] = field(default_factory=list)
+
+    @property
+    def history_note(self) -> str:
+        """Kept with the answer in the conversation: which documents it was about."""
+        if not self.documents:
+            return ""
+        named = ", ".join(f"{d['file']} (id {d['id']})" for d in self.documents[:5])
+        return LOOKED_UP.format(documents=named)
+
+
+def history_entry(answer: ChatAnswer) -> dict[str, str]:
+    """The assistant turn to keep: the answer and, last, the documents it looked up."""
+    note = answer.history_note
+    if not note:
+        return {"role": "assistant", "content": answer.answer}
+    room = MAX_MESSAGE_CHARS - len(note) - 1
+    return {"role": "assistant", "content": f"{answer.answer[:room]}\n{note}"}
 
 
 _UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.I)
@@ -100,76 +138,103 @@ def unverified_numbers(answer: str, *seen: str) -> list[str]:
 
 # ------------------------------------------------------------------------ the tools
 
+_DATE_ARG: dict[str, Any] = {"type": "string", "description": "YYYY-MM-DD"}
+_DOCUMENT_ARG: dict[str, Any] = {
+    "type": "string",
+    "description": "The document id from list_documents (or an earlier [Looked up] note), "
+    "or its file name.",
+}
+GROUPS = ("description", "month", "day", "card", "document")
+SORTS = ("date", "largest", "smallest")
+
+
+def _tool(name: str, description: str, properties: dict[str, Any], *required: str) -> Any:
+    parameters: dict[str, Any] = {"type": "object", "properties": properties}
+    if required:
+        parameters["required"] = list(required)
+    return {
+        "type": "function",
+        "function": {"name": name, "description": description, "parameters": parameters},
+    }
+
+
 TOOLS: list[dict[str, Any]] = [
-    {
-        "type": "function",
-        "function": {
-            "name": "list_documents",
-            "description": (
-                "Find the user's documents. Returns id, file name, type, review status, "
-                "institution and statement period of each, newest first."
-            ),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "search": {
-                        "type": "string",
-                        "description": "Words from the file name or the bank / vendor name.",
-                    },
-                    "doc_type": {
-                        "type": "string",
-                        "enum": [t for t in DocType.values if t != DocType.AUTO],
-                    },
-                    "status": {"type": "string", "enum": list(DocumentStatus.values)},
-                },
+    _tool(
+        "list_documents",
+        "Find the user's documents. Returns id, file name, type, review status, institution "
+        "or vendor and statement period (or invoice date) of each, newest first, with the "
+        "number of documents by type and by review status.",
+        {
+            "search": {
+                "type": "string",
+                "description": "Words from the file name or the bank / vendor name.",
             },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "document_facts",
-            "description": (
-                "Everything known about one document: type, status, institution, period, "
-                "opening and closing balance, number of transactions, total debits and "
-                "credits, credit limit and available credit (cards), totals and taxes "
-                "(receipts and invoices), open review issues."
-            ),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "document": {
-                        "type": "string",
-                        "description": "The document id from list_documents, or its file name.",
-                    }
-                },
-                "required": ["document"],
+            "doc_type": {
+                "type": "string",
+                "enum": [t for t in DocType.values if t != DocType.AUTO],
             },
+            "status": {"type": "string", "enum": list(DocumentStatus.values)},
+            "date_from": {**_DATE_ARG, "description": "Period or invoice date from, YYYY-MM-DD"},
+            "date_to": {**_DATE_ARG, "description": "Period or invoice date to, YYYY-MM-DD"},
         },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "find_transactions",
-            "description": (
-                "Transactions of one document, or of all the user's documents when no "
-                "document is given, with their count and totals. Filter by words in the "
-                "description, debit or credit, dates and amounts."
-            ),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "document": {"type": "string", "description": "Document id or file name."},
-                    "text": {"type": "string", "description": "Words in the description."},
-                    "kind": {"type": "string", "enum": ["debit", "credit"]},
-                    "date_from": {"type": "string", "description": "YYYY-MM-DD"},
-                    "date_to": {"type": "string", "description": "YYYY-MM-DD"},
-                    "min_amount": {"type": "number"},
-                    "max_amount": {"type": "number"},
-                },
+    ),
+    _tool(
+        "document_facts",
+        "Everything known about one document. Statements: institution, account, period, "
+        "opening and closing balance, number of transactions, total debits and credits, "
+        "largest debit and credit, first and last transaction date. Bank: lowest and "
+        "highest balance, printed totals. Credit cards: statement and due date, credit "
+        "limit, available credit, minimum payment, printed payments, purchases, interest, "
+        "fees and cash advances, totals per card. Receipts and invoices: vendor, number, "
+        "dates, subtotal, GST, HST, PST, total, payment method, line items. Open review "
+        "issues.",
+        {"document": _DOCUMENT_ARG},
+        "document",
+    ),
+    _tool(
+        "find_transactions",
+        "Transactions of one document, or of all the user's statements when no document is "
+        "given, with count, totals, largest, smallest and average. Filter by words in the "
+        "description, debit or credit, dates, amounts and card. sort: date, largest or "
+        "smallest. group_by: description (merchant), month, day, card or document, for "
+        "totals per group.",
+        {
+            "document": _DOCUMENT_ARG,
+            "text": {"type": "string", "description": "Words in the description."},
+            "kind": {"type": "string", "enum": ["debit", "credit"]},
+            "date_from": _DATE_ARG,
+            "date_to": _DATE_ARG,
+            "min_amount": {"type": "number"},
+            "max_amount": {"type": "number"},
+            "card_last4": {"type": "string", "description": "Last 4 digits of the card."},
+            "doc_type": {
+                "type": "string",
+                "enum": [DocType.BANK_STATEMENT.value, DocType.CREDIT_CARD_STATEMENT.value],
             },
+            "sort": {"type": "string", "enum": list(SORTS)},
+            "group_by": {"type": "string", "enum": list(GROUPS)},
         },
-    },
+    ),
+    _tool(
+        "receipt_totals",
+        "Receipts and invoices added up: count, total, subtotal, GST, HST and PST, over all "
+        "of them or filtered by vendor, type and invoice date; group_by vendor or month.",
+        {
+            "vendor": {"type": "string", "description": "Words of the vendor name."},
+            "doc_type": {"type": "string", "enum": [DocType.RECEIPT.value, DocType.INVOICE.value]},
+            "date_from": _DATE_ARG,
+            "date_to": _DATE_ARG,
+            "group_by": {"type": "string", "enum": ["vendor", "month"]},
+        },
+    ),
+    _tool(
+        "balance_on_date",
+        "A bank statement's balance at the end of a day: the last printed balance on or "
+        "before that date (the opening balance before the first transaction).",
+        {"document": _DOCUMENT_ARG, "date": _DATE_ARG},
+        "document",
+        "date",
+    ),
 ]
 
 
@@ -184,6 +249,13 @@ def _latest_results(documents: QuerySet[Document]) -> QuerySet[ExtractionResult]
     )
 
 
+def _of_type(documents: QuerySet[Document], *types: str) -> QuerySet[Document]:
+    """Documents whose type (the user's choice, or the detected one) is one of ``types``."""
+    return documents.filter(
+        Q(doc_type__in=types) | Q(doc_type=DocType.AUTO, detected_doc_type__in=types)
+    )
+
+
 def _type_label(document: Document) -> str:
     return str(dict(DocType.choices).get(document.effective_doc_type, document.doc_type))
 
@@ -195,10 +267,13 @@ def _fields(result: ExtractionResult | None) -> dict[str, str]:
     return {f.key: f.normalized_value or f.value for f in rows if (f.normalized_value or f.value)}
 
 
+def _ref(document: Document) -> dict[str, str]:
+    return {"id": str(document.pk), "file": document.original_filename}
+
+
 def _brief(document: Document, fields: Mapping[str, str]) -> dict[str, Any]:
     return {
-        "id": str(document.pk),
-        "file": document.original_filename,
+        **_ref(document),
         "type": _type_label(document),
         "review_status": document.get_status_display(),
         "uploaded": document.created_at.date().isoformat(),
@@ -209,6 +284,7 @@ def _brief(document: Document, fields: Mapping[str, str]) -> dict[str, Any]:
 
 
 NAME_KEYS = ("institution_name", "vendor_name")
+DATE_FIELD_KEYS = ("statement_period_start", "statement_period_end", "invoice_date")
 # Words that name no particular document ("the RBC statement", "my_visa.pdf").
 GENERIC_WORDS = frozenset(
     {"the", "my", "of", "for", "a", "an", "statement", "statements", "document", "documents"}
@@ -222,22 +298,62 @@ def search_words(text: str) -> list[str]:
     return [w for w in words if w not in GENERIC_WORDS and (len(w) > 1 or w.isdigit())]
 
 
-def list_documents(user: Any, search: str = "", doc_type: str = "", status: str = "") -> Any:
-    documents = access.visible_documents(user)
-    if doc_type:
-        documents = documents.filter(Q(doc_type=doc_type) | Q(detected_doc_type=doc_type))
-    if status:
-        documents = documents.filter(status=status)
-    for word in search_words(search):
+def _named(documents: QuerySet[Document], text: str) -> QuerySet[Document]:
+    """Documents whose file, bank or vendor name has every word of ``text``."""
+    for word in search_words(text):
         named = ExtractedField.objects.filter(key__in=NAME_KEYS, value__icontains=word)
         documents = documents.filter(
             Q(original_filename__icontains=word) | Q(results__in=named.values("result"))
         )
+    return documents.distinct()
+
+
+def list_documents(
+    user: Any,
+    search: str = "",
+    doc_type: str = "",
+    status: str = "",
+    date_from: str = "",
+    date_to: str = "",
+) -> Any:
+    documents = access.visible_documents(user)
+    if doc_type:
+        documents = _of_type(documents, doc_type)
+    if status:
+        documents = documents.filter(status=status)
+    documents = _named(documents, search)
+    start, end = _date(date_from, "date_from"), _date(date_to, "date_to")
+    if start or end:
+        dated = ExtractedField.objects.filter(
+            result__in=_latest_results(documents), key__in=DATE_FIELD_KEYS
+        ).exclude(normalized_value="")
+        if start:
+            dated = dated.filter(normalized_value__gte=start.isoformat())
+        if end:
+            dated = dated.filter(normalized_value__lte=end.isoformat())
+        documents = documents.filter(results__in=dated.values("result")).distinct()
     limit = int(intake_settings.CHAT_MAX_ROWS)
-    page = list(documents.distinct().order_by("-created_at")[:limit])
+    everything = list(documents.order_by("-created_at"))
+    page = everything[:limit]
     fields = _fields_of(page)
     found = [_brief(document, fields.get(document.pk, {})) for document in page]
-    return {"count": len(found), "documents": found}
+    by_type: dict[str, int] = {}
+    by_status: dict[str, int] = {}
+    for document in everything:
+        by_type[_type_label(document)] = by_type.get(_type_label(document), 0) + 1
+        label = document.get_status_display()
+        by_status[label] = by_status.get(label, 0) + 1
+    answer: dict[str, Any] = {}
+    if search and len(found) > 1 and len(best := closest(search, found)) == 1:
+        answer["best_match"] = best[0]
+    return {
+        **answer,
+        "count": len(everything),
+        "shown": len(found),
+        "by_type": by_type,
+        "by_review_status": by_status,
+        "documents": found,
+    }
 
 
 def _fields_of(documents: Sequence[Document]) -> dict[Any, dict[str, str]]:
@@ -252,23 +368,61 @@ def _fields_of(documents: Sequence[Document]) -> dict[Any, dict[str, str]]:
     return found
 
 
+CARD_WORDS = frozenset({"visa", "mastercard", "amex", "card", "credit", "cc"})
+BANK_WORDS = frozenset({"bank", "chequing", "checking", "savings", "account", "statement"})
+
+
+def _stem(name: str) -> str:
+    return re.sub(r"\.[a-z0-9]{2,4}$", "", str(name or "").lower()).strip()
+
+
+def closest(reference: str, matches: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Of several documents the words match, the ones meant most exactly.
+
+    "RBC statement" matches both "RBC statement.pdf" and "RBC Visa.pdf" once the generic
+    word "statement" is left out of the search. In order: the file name itself; every word
+    (generic ones too) in the file name; a card word ("visa") or bank word ("statement",
+    "chequing") choosing the type. Each step is used only if it leaves at least one.
+    """
+    words = set(re.findall(r"[^\W_]+", reference.lower()))
+    steps: list[Callable[[dict[str, Any]], bool]] = [
+        lambda m: _stem(m["file"]) == _stem(reference),
+        lambda m: words <= set(re.findall(r"[^\W_]+", _stem(m["file"]))),
+    ]
+    if words & CARD_WORDS:
+        steps.append(lambda m: m["type"] == DocType.CREDIT_CARD_STATEMENT.label)
+    elif words & BANK_WORDS:
+        steps.append(lambda m: m["type"] == DocType.BANK_STATEMENT.label)
+    for step in steps:
+        narrowed = [m for m in matches if step(m)]
+        if narrowed:
+            matches = narrowed
+        if len(matches) == 1:
+            break
+    return matches
+
+
 def _resolve(user: Any, reference: str) -> Document:
     """The one document the model means: an id, or words of its file or bank name."""
     reference = str(reference or "").strip()
     if not reference:
         raise ToolError("No document was named. Use list_documents to find its id.")
     documents = access.visible_documents(user)
-    try:
-        document = documents.filter(pk=uuid.UUID(reference)).first()
-    except ValueError:
-        document = None
-    if document is not None:
-        return document
+    if match := _UUID.search(reference):
+        document = documents.filter(pk=uuid.UUID(match.group())).first()
+        if document is not None:
+            return document
     matches = list_documents(user, search=reference)["documents"]
-    if len(matches) == 1:
-        return documents.get(pk=matches[0]["id"])
+    if not matches:
+        # "RBC chequing": the type words are rarely in the file or bank name.
+        core = [w for w in search_words(reference) if w not in CARD_WORDS | BANK_WORDS]
+        if core:
+            matches = list_documents(user, search=" ".join(core))["documents"]
     if not matches:
         raise ToolError(f"No document matches '{reference[:80]}'.")
+    matches = closest(reference, matches)
+    if len(matches) == 1:
+        return documents.get(pk=matches[0]["id"])
     raise ToolError(
         "Several documents match; ask which one, or use an id: "
         + "; ".join(f"{m['id']} ({m['file']}, {m['period_end'] or m['uploaded']})" for m in matches)
@@ -276,12 +430,146 @@ def _resolve(user: Any, reference: str) -> Document:
 
 
 def _money(value: Decimal) -> str:
-    return f"{value:.2f}"
+    return f"{value.quantize(CENT, rounding=ROUND_HALF_UP)}"
 
 
 def _sum(lines: Sequence[ExtractedLine], key: str) -> tuple[int, Decimal]:
     values = [getattr(line, key) for line in lines if getattr(line, key)]
     return len(values), sum(values, Decimal("0"))
+
+
+def _size(line: ExtractedLine) -> Decimal:
+    return line.debit or line.credit or abs(line.amount or Decimal("0"))
+
+
+def _row(line: ExtractedLine, with_file: bool = False) -> dict[str, Any]:
+    row: dict[str, Any] = {
+        "date": line.date.isoformat() if line.date else None,
+        "description": line.description[:120],
+        "debit": _money(line.debit) if line.debit else None,
+        "credit": _money(line.credit) if line.credit else None,
+    }
+    if line.debit is None and line.credit is None and line.amount is not None:
+        row["amount"] = _money(line.amount)
+    if line.balance is not None:
+        row["balance"] = _money(line.balance)
+    if line.card_last4:
+        row["card"] = line.card_last4
+    if with_file:
+        row["file"] = line.result.document.original_filename
+    return row
+
+
+def _totals(lines: Sequence[ExtractedLine]) -> dict[str, Any]:
+    debits, debit_total = _sum(lines, "debit")
+    credits, credit_total = _sum(lines, "credit")
+    return {
+        "count": len(lines),
+        "debit_count": debits,
+        "total_debits": _money(debit_total),
+        "credit_count": credits,
+        "total_credits": _money(credit_total),
+    }
+
+
+def _extremes(lines: Sequence[ExtractedLine], key: str) -> dict[str, Any]:
+    """The largest, smallest and average of one side (debit or credit)."""
+    side = [line for line in lines if getattr(line, key)]
+    if not side:
+        return {}
+    biggest = max(side, key=lambda line: getattr(line, key))
+    smallest = min(side, key=lambda line: getattr(line, key))
+    total = sum((getattr(line, key) for line in side), Decimal("0"))
+    return {
+        f"largest_{key}": _row(biggest),
+        f"smallest_{key}": _row(smallest),
+        f"average_{key}": _money(total / len(side)),
+    }
+
+
+# Printed card summary values worth repeating (the statement prints them, code checked them).
+CARD_SUMMARY_KEYS = (
+    "payments",
+    "payments_and_credits",
+    "purchases_and_other_charges",
+    "net_purchases",
+    "cash_advances",
+    "interest",
+    "fees",
+    "adjustments",
+    "other_charges",
+    "other_credits",
+)
+
+
+def _printed(summary: Mapping[str, Any], keys: Sequence[str]) -> dict[str, str]:
+    found = {}
+    for key in keys:
+        value = parsing.parse_printed_amount(summary.get(key))
+        if value is not None:
+            found[key] = _money(value)
+    return found
+
+
+def _statement_facts(
+    document: Document, result: ExtractionResult, fields: Mapping[str, str], lines: list[Any]
+) -> dict[str, Any]:
+    facts: dict[str, Any] = {k: v for k, v in _totals(lines).items() if k != "count"}
+    facts |= _extremes(lines, "debit") | _extremes(lines, "credit")
+    for key in ("smallest_debit", "smallest_credit", "average_debit", "average_credit"):
+        facts.pop(key, None)
+    dates = [line.date for line in lines if line.date]
+    if dates:
+        facts["first_transaction_date"] = min(dates).isoformat()
+        facts["last_transaction_date"] = max(dates).isoformat()
+    data = result.structured_data or {}
+    if document.effective_doc_type == DocType.BANK_STATEMENT:
+        balances = [line for line in lines if line.balance is not None]
+        if balances:
+            low = min(balances, key=lambda line: line.balance)
+            high = max(balances, key=lambda line: line.balance)
+            facts["lowest_balance"] = {"balance": _money(low.balance), "date": _row(low)["date"]}
+            facts["highest_balance"] = {
+                "balance": _money(high.balance),
+                "date": _row(high)["date"],
+            }
+        printed = (data.get("bank") or {}).get("printed_totals") or {}
+        if printed:
+            facts["printed_totals"] = {k: str(v) for k, v in printed.items() if v is not None}
+        return facts
+    summary = data.get("summary") or {}
+    if printed_summary := _printed(summary, CARD_SUMMARY_KEYS):
+        facts["printed_summary"] = printed_summary
+    limit, closing = _decimal(fields.get("credit_limit")), _decimal(fields.get("closing_balance"))
+    if "available_credit" not in fields and limit is not None and closing is not None:
+        facts["available_credit_calculated"] = _money(limit - closing)
+        facts["available_credit_note"] = "credit limit minus closing balance; not printed"
+    cards = sorted({line.card_last4 for line in lines if line.card_last4})
+    if len(cards) > 1:
+        facts["per_card"] = {
+            card: _totals([line for line in lines if line.card_last4 == card]) for card in cards
+        }
+    return facts
+
+
+def _receipt_facts(fields: Mapping[str, str], lines: list[Any]) -> dict[str, Any]:
+    facts: dict[str, Any] = {}
+    taxes = [_decimal(fields.get(key)) for key in ("gst", "hst", "pst")]
+    if any(tax is not None for tax in taxes):
+        facts["total_tax"] = _money(sum((t for t in taxes if t is not None), Decimal("0")))
+    limit = int(intake_settings.CHAT_MAX_ROWS)
+    items = []
+    for line in lines[:limit]:
+        item = {"description": line.description[:120]}
+        for key in ("amount", "tax", "debit"):
+            if (value := getattr(line, key)) is not None:
+                item[key] = _money(value)
+        quantity = (line.raw or {}).get("quantity")
+        if quantity not in (None, ""):
+            item["quantity"] = str(quantity)
+        items.append(item)
+    facts["line_items"] = items
+    return facts
 
 
 def document_facts(user: Any, document: str = "") -> Any:
@@ -290,31 +578,25 @@ def document_facts(user: Any, document: str = "") -> Any:
     if result is None:
         return {**_brief(found, {}), "note": "Not read yet: no extraction result."}
     fields = _fields(result)
-    lines = list(ExtractedLine.objects.filter(result=result))
+    lines = list(ExtractedLine.objects.filter(result=result).order_by("line_no"))
     facts: dict[str, Any] = _brief(found, fields)
     facts["values"] = {k: v for k, v in fields.items() if k not in ("institution_name",)}
-    debits, debit_total = _sum(lines, "debit")
-    credits, credit_total = _sum(lines, "credit")
-    facts["transactions"] = len(lines)
-    if found.effective_doc_type in (DocType.BANK_STATEMENT, DocType.CREDIT_CARD_STATEMENT):
-        facts.update(
-            debit_count=debits,
-            total_debits=_money(debit_total),
-            credit_count=credits,
-            total_credits=_money(credit_total),
-        )
-        limit, closing = (
-            _decimal(fields.get("credit_limit")),
-            _decimal(fields.get("closing_balance")),
-        )
-        if "available_credit" not in fields and limit is not None and closing is not None:
-            facts["available_credit_calculated"] = _money(limit - closing)
-            facts["available_credit_note"] = "credit limit minus closing balance; not printed"
+    facts["transactions" if _is_statement(found) else "line_item_count"] = len(lines)
+    if _is_statement(found):
+        facts |= _statement_facts(found, result, fields, lines)
+    else:
+        facts |= _receipt_facts(fields, lines)
     issues = ValidationIssue.objects.filter(result=result, resolved=False)
     facts["open_review_issues"] = issues.count()
+    if facts["open_review_issues"]:
+        facts["review_issues"] = [issue.message[:200] for issue in issues[:5]]
     if found.status != DocumentStatus.APPROVED:
         facts["note"] = "Not approved yet: a reviewer may still correct these figures."
     return facts
+
+
+def _is_statement(document: Document) -> bool:
+    return document.effective_doc_type in STATEMENT_TYPES
 
 
 def _decimal(value: Any) -> Decimal | None:
@@ -335,6 +617,37 @@ def _date(value: Any, name: str) -> dt.date | None:
         raise ToolError(f"{name} must be a date as YYYY-MM-DD.") from exc
 
 
+def _merchant(description: str) -> str:
+    """A description without its numbers and branch details: "TIM HORTONS #1234 TORONTO
+    ON" and "TIM HORTONS #77 OTTAWA" both become "TIM HORTONS"."""
+    words = re.findall(r"[A-Za-z&']+", description.upper())
+    return " ".join(words[:2]) or "(no description)"
+
+
+def _group_key(line: ExtractedLine, group_by: str) -> str:
+    if group_by == "description":
+        return _merchant(line.description)
+    if group_by == "month":
+        return line.date.strftime("%Y-%m") if line.date else "(no date)"
+    if group_by == "day":
+        return line.date.isoformat() if line.date else "(no date)"
+    if group_by == "card":
+        return line.card_last4 or "(no card)"
+    return line.result.document.original_filename
+
+
+def _groups(lines: Sequence[ExtractedLine], group_by: str) -> list[dict[str, Any]]:
+    grouped: dict[str, list[ExtractedLine]] = {}
+    for line in lines:
+        grouped.setdefault(_group_key(line, group_by), []).append(line)
+    rows = [{group_by: key, **_totals(members)} for key, members in grouped.items()]
+    if group_by in ("month", "day"):
+        rows.sort(key=lambda row: row[group_by])
+    else:
+        rows.sort(key=lambda row: -(Decimal(row["total_debits"]) + Decimal(row["total_credits"])))
+    return rows
+
+
 def find_transactions(
     user: Any,
     document: str = "",
@@ -344,10 +657,18 @@ def find_transactions(
     date_to: str = "",
     min_amount: Any = None,
     max_amount: Any = None,
+    card_last4: str = "",
+    doc_type: str = "",
+    sort: str = "date",
+    group_by: str = "",
 ) -> Any:
     documents = access.visible_documents(user)
+    named = None
     if document:
-        documents = documents.filter(pk=_resolve(user, document).pk)
+        named = _resolve(user, document)
+        documents = documents.filter(pk=named.pk)
+    else:
+        documents = _of_type(documents, *([doc_type] if doc_type else STATEMENT_TYPES))
     lines = ExtractedLine.objects.filter(result__in=_latest_results(documents)).select_related(
         "result__document"
     )
@@ -361,47 +682,120 @@ def find_transactions(
         lines = lines.filter(date__gte=start)
     if end := _date(date_to, "date_to"):
         lines = lines.filter(date__lte=end)
+    if card := re.sub(r"\D", "", str(card_last4 or ""))[-4:]:
+        lines = lines.filter(card_last4=card)
     low, high = _decimal(min_amount), _decimal(max_amount)
     found = list(lines.order_by("result__document__created_at", "result", "line_no"))
-    if low is not None or high is not None:
-
-        def size(line: ExtractedLine) -> Decimal:
-            return line.debit or line.credit or abs(line.amount or Decimal("0"))
-
-        found = [
-            x
-            for x in found
-            if (low is None or size(x) >= low) and (high is None or size(x) <= high)
-        ]
-    debits, debit_total = _sum(found, "debit")
-    credits, credit_total = _sum(found, "credit")
-    limit = int(intake_settings.CHAT_MAX_ROWS)
-    rows = [
-        {
-            "file": line.result.document.original_filename,
-            "date": line.date.isoformat() if line.date else None,
-            "description": line.description[:120],
-            "debit": _money(line.debit) if line.debit else None,
-            "credit": _money(line.credit) if line.credit else None,
-            "amount": _money(line.amount) if line.amount is not None else None,
-        }
-        for line in found[:limit]
+    found = [
+        x for x in found if (low is None or _size(x) >= low) and (high is None or _size(x) <= high)
     ]
-    return {
-        "count": len(found),
-        "debit_count": debits,
-        "total_debits": _money(debit_total),
-        "credit_count": credits,
-        "total_credits": _money(credit_total),
-        "shown": len(rows),
-        "transactions": rows,
-    }
+    if sort == "largest":
+        found.sort(key=_size, reverse=True)
+    elif sort == "smallest":
+        found.sort(key=_size)
+    limit = int(intake_settings.CHAT_MAX_ROWS)
+    answer: dict[str, Any] = {}
+    if named is not None:
+        answer["document"] = _ref(named)
+    answer |= _totals(found) | _extremes(found, "debit") | _extremes(found, "credit")
+    if group_by in GROUPS:
+        groups = _groups(found, group_by)
+        answer |= {"groups": len(groups), "by_" + group_by: groups[:limit]}
+    if group_by not in GROUPS or len(found) <= limit:
+        with_file = named is None
+        rows = [_row(line, with_file) for line in found[:limit]]
+        answer |= {"shown": len(rows), "transactions": rows}
+    return answer
+
+
+def receipt_totals(
+    user: Any,
+    vendor: str = "",
+    doc_type: str = "",
+    date_from: str = "",
+    date_to: str = "",
+    group_by: str = "",
+) -> Any:
+    types = [doc_type] if doc_type else [DocType.RECEIPT, DocType.INVOICE]
+    documents = list(_named(_of_type(access.visible_documents(user), *types), vendor))
+    fields = _fields_of(documents)
+    start, end = _date(date_from, "date_from"), _date(date_to, "date_to")
+    chosen = []
+    for document in documents:
+        values = fields.get(document.pk, {})
+        day = values.get("invoice_date", "")
+        if (start and not day >= start.isoformat()) or (end and not day[:10] <= end.isoformat()):
+            continue
+        chosen.append((document, values))
+
+    def add_up(members: Sequence[tuple[Document, Mapping[str, str]]]) -> dict[str, Any]:
+        sums: dict[str, Any] = {"count": len(members)}
+        for key in ("total", "subtotal", "gst", "hst", "pst"):
+            amounts = [_decimal(values.get(key)) for _, values in members]
+            present = [a for a in amounts if a is not None]
+            if present:
+                sums[key] = _money(sum(present, Decimal("0")))
+        sums["without_total"] = sum(1 for _, values in members if not values.get("total"))
+        sums["not_approved"] = sum(1 for d, _ in members if d.status != DocumentStatus.APPROVED)
+        return sums
+
+    answer: dict[str, Any] = add_up(chosen)
+    limit = int(intake_settings.CHAT_MAX_ROWS)
+    if group_by in ("vendor", "month"):
+        grouped: dict[str, list[tuple[Document, Mapping[str, str]]]] = {}
+        for document, values in chosen:
+            if group_by == "vendor":
+                key = values.get("vendor_name") or "(no vendor)"
+            else:
+                key = values.get("invoice_date", "")[:7] or "(no date)"
+            grouped.setdefault(key, []).append((document, values))
+        answer["by_" + group_by] = [
+            {group_by: key, **add_up(members)} for key, members in sorted(grouped.items())
+        ][:limit]
+    answer["documents"] = [
+        {
+            **_ref(document),
+            "vendor": values.get("vendor_name"),
+            "date": values.get("invoice_date"),
+            "total": values.get("total"),
+        }
+        for document, values in chosen[:limit]
+    ]
+    return answer
+
+
+def balance_on_date(user: Any, document: str = "", date: str = "") -> Any:
+    found = _resolve(user, document)
+    day = _date(date, "date")
+    if day is None:
+        raise ToolError("Give the date as YYYY-MM-DD.")
+    if found.effective_doc_type != DocType.BANK_STATEMENT:
+        raise ToolError("Balances by day are kept for bank statements only.")
+    result = found.latest_result()
+    if result is None:
+        raise ToolError("This document has not been read yet.")
+    fields = _fields(result)
+    answer: dict[str, Any] = {"document": _ref(found), "date": day.isoformat()}
+    period = (fields.get("statement_period_start"), fields.get("statement_period_end"))
+    if (period[0] and day.isoformat() < period[0]) or (period[1] and day.isoformat() > period[1]):
+        answer["note"] = f"The date is outside the statement period {period[0]} to {period[1]}."
+    rows = ExtractedLine.objects.filter(result=result, balance__isnull=False, date__lte=day)
+    last = rows.order_by("-date", "-line_no").first()
+    if last is not None:
+        answer |= {"balance": _money(last.balance), "as_printed_on": last.date.isoformat()}
+    elif fields.get("opening_balance"):
+        answer |= {"balance": fields["opening_balance"], "as_printed_on": "opening balance"}
+    else:
+        answer["error"] = "No balance is printed on or before that date."
+    return answer
 
 
 RUNNERS: dict[str, Callable[..., Any]] = {
     "list_documents": list_documents,
     "document_facts": document_facts,
     "find_transactions": find_transactions,
+    "receipt_totals": receipt_totals,
+    "balance_on_date": balance_on_date,
 }
 
 
@@ -412,8 +806,15 @@ def run_tool(user: Any, call: ToolCall) -> Any:
     if runner is None:
         return {"error": f"There is no tool called {call.name[:40]}."}
     spec = next(t["function"] for t in TOOLS if t["function"]["name"] == call.name)
-    allowed = spec["parameters"]["properties"].keys()
-    arguments = {k: v for k, v in call.arguments.items() if k in allowed and v not in (None, "")}
+    allowed = spec["parameters"]["properties"]
+    arguments = {}
+    for key, value in call.arguments.items():
+        if key not in allowed or value in (None, ""):
+            continue
+        options = allowed[key].get("enum")
+        if options is not None and value not in options:
+            continue  # a made-up choice is ignored rather than failing the question
+        arguments[key] = value
     try:
         return runner(user, **arguments)
     except ToolError as exc:
@@ -437,27 +838,10 @@ def clean_history(history: Any) -> list[dict[str, str]]:
     return turns[-int(intake_settings.CHAT_MAX_HISTORY) :]
 
 
-def ask(
-    user: Any,
-    question: str,
-    history: Any = None,
-    provider: ExtractionProvider | None = None,
-) -> ChatAnswer:
-    """Answer one question. Raises ProviderUnavailable / ExtractionError like extraction."""
-    if not intake_settings.CHAT_ENABLED:
-        raise ExtractionError("Questions about documents are turned off (CHAT_ENABLED).")
-    question = str(question or "").strip()[:MAX_MESSAGE_CHARS]
-    if not question:
-        raise ExtractionError("Type a question.")
-    provider = provider or get_provider()
-    system = SYSTEM_PROMPT.format(today=dt.date.today().isoformat())
-    messages: list[dict[str, Any]] = [
-        {"role": "system", "content": system},
-        *clean_history(history),
-        {"role": "user", "content": question},
-    ]
-    sources: list[dict[str, Any]] = []
-    started = time.monotonic()
+def _converse(
+    user: Any, provider: ExtractionProvider, messages: list[dict[str, Any]], sources: list[Any]
+) -> tuple[str, str]:
+    """Let the model look things up until it answers: (reply text, model name)."""
     model = ""
     reply_text = ""
     rounds = int(intake_settings.CHAT_MAX_TOOL_ROUNDS)
@@ -482,18 +866,78 @@ def ask(
             result = run_tool(user, call)
             sources.append({"tool": call.name, "arguments": call.arguments, "result": result})
             messages.append({"role": "tool", "tool_name": call.name, "content": json.dumps(result)})
+    return _LOOKED_UP_LINE.sub("", reply_text).strip(), model
+
+
+def looked_up(sources: Sequence[Mapping[str, Any]]) -> list[dict[str, str]]:
+    """The documents the tools read, in order, each once."""
+    found: dict[str, dict[str, str]] = {}
+    for source in sources:
+        result = source.get("result")
+        if not isinstance(result, dict):
+            continue
+        candidates = [result, result.get("document")]
+        listed = result.get("documents")
+        if source.get("tool") == "list_documents" and isinstance(listed, list) and len(listed) == 1:
+            candidates.append(listed[0])
+        for item in candidates:
+            if isinstance(item, dict) and item.get("id") and item.get("file"):
+                found.setdefault(str(item["id"]), {"id": str(item["id"]), "file": item["file"]})
+    return list(found.values())
+
+
+def ask(
+    user: Any,
+    question: str,
+    history: Any = None,
+    provider: ExtractionProvider | None = None,
+) -> ChatAnswer:
+    """Answer one question. Raises ProviderUnavailable / ExtractionError like extraction.
+
+    Numbers in the answer must come from this question's tool results (or the question).
+    Earlier answers do not count: a follow-up answered from memory was often wrong (or about
+    another document), so the model is asked once to look the numbers up again.
+    """
+    if not intake_settings.CHAT_ENABLED:
+        raise ExtractionError("Questions about documents are turned off (CHAT_ENABLED).")
+    question = str(question or "").strip()[:MAX_MESSAGE_CHARS]
+    if not question:
+        raise ExtractionError("Type a question.")
+    provider = provider or get_provider()
+    system = SYSTEM_PROMPT.format(today=dt.date.today().isoformat())
+    turns = clean_history(history)
+    messages: list[dict[str, Any]] = [
+        {"role": "system", "content": system},
+        *turns,
+        {"role": "user", "content": question},
+    ]
+    sources: list[dict[str, Any]] = []
+    started = time.monotonic()
+    asked = [question, *(turn["content"] for turn in turns if turn["role"] == "user")]
+
+    def check(text: str) -> list[str]:
+        seen = json.dumps([source["result"] for source in sources])
+        return unverified_numbers(text, seen, *asked)
+
+    answer, model = _converse(user, provider, messages, sources)
+    unverified = check(answer)
+    corrected = False
+    if unverified:
+        corrected = True
+        messages += [
+            {"role": "assistant", "content": answer},
+            {"role": "user", "content": CORRECTION.format(numbers=", ".join(unverified))},
+        ]
+        second, model = _converse(user, provider, messages, sources)
+        if second:
+            answer, unverified = second, check(second)
     logger.info(
         "document question answered",
         extra={
             "tools": [source["tool"] for source in sources],
+            "corrected": corrected,
             "duration_ms": int((time.monotonic() - started) * 1000),
         },
     )
-    answer = reply_text or NO_ANSWER
-    unverified = unverified_numbers(
-        answer,
-        json.dumps([source["result"] for source in sources]),
-        question,
-        *(turn["content"] for turn in clean_history(history)),
-    )
-    return ChatAnswer(answer, model, sources, unverified)
+    answer = answer or NO_ANSWER
+    return ChatAnswer(answer, model, sources, unverified, looked_up(sources))

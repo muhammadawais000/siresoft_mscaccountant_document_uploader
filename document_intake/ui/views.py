@@ -848,7 +848,7 @@ def chat_ask(request: HttpRequest) -> HttpResponse:
         return show_message(request, f"No answer: {exc}")
     history += [
         {"role": "user", "content": question},
-        {"role": "assistant", "content": answer.answer},
+        chat.history_entry(answer),
     ]
     context = {
         "question": question,

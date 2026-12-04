@@ -125,6 +125,7 @@ CARD_PAGE_SCHEMA = _obj(
                 "other_credits": _PRINTED,
                 "credit_limit": _PRINTED,
                 "available_credit": _PRINTED,
+                "minimum_payment": _PRINTED,
             }
         ),
         "section_totals": {
@@ -249,6 +250,7 @@ CARD_HEADER_FIELDS: list[tuple[str, str]] = [
     *HEADER_FIELDS["statement"][4:],
     ("credit_limit", "Credit limit"),
     ("available_credit", "Available credit"),
+    ("minimum_payment", "Minimum payment"),
 ]
 
 
@@ -270,6 +272,7 @@ AMOUNT_KEYS = frozenset(
         "closing_balance",
         "credit_limit",
         "available_credit",
+        "minimum_payment",
     }
 )
 DATE_KEYS = frozenset(

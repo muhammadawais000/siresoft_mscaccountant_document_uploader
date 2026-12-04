@@ -166,6 +166,12 @@ DEFAULTS: dict[str, Any] = {
         "credit_limit": ["credit limit", "account limit", "card limit", "credit line", "limit"],
         "available_credit": ["available credit", "credit available", "available"],
         "cash_advance_limit": ["cash advance limit", "cash limit", "cash advance credit limit"],
+        "minimum_payment": [
+            "minimum payment due",
+            "minimum amount due",
+            "minimum payment",
+            "minimum due",
+        ],
     },
     # Bank statement summary labels, read from the PDF text like the card labels above.
     "BANK_SUMMARY_LABELS": {

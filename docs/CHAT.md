@@ -5,15 +5,35 @@ A page (`/intake/chat/`, "Ask about documents" in the sidebar) and an API
 how many transactions, opening and closing balance, total debits and credits, the credit
 limit and the credit left on a card, a vendor's total, which documents still need review.
 
+Questions it can answer (from what extraction stored):
+
+| Documents | Questions |
+|---|---|
+| All | How many documents, of which type, which still need review, which are from March, find "the RBC statement" |
+| Bank statements | Opening / closing balance, period, transaction count, total money in and out, largest deposit or withdrawal, lowest and highest balance, the balance on a day, the printed totals, rows by word, date, amount, merchant, month or day |
+| Credit cards | New balance (owed), previous balance, statement and due date, credit limit, available credit (printed or worked out), minimum payment, printed payments / purchases / interest / fees / cash advances, totals per card, spending by merchant or month, largest purchase, refunds |
+| Receipts and invoices | Vendor, number, dates, subtotal, GST / HST / PST, total, tax together, payment method, line items; across receipts: total spent, at a vendor, per month or per vendor, tax paid |
+| Review | Open review issues of a document (up to 5 messages) |
+
+It cannot answer what extraction did not store (a figure that is not printed, a page that
+could not be read, rows hidden under a redaction), nor judge accounting questions (which
+expense is deductible): it says so instead of guessing.
+
 ## How an answer is made
 
-1. The question goes to the Ollama text model with three tools
+1. The question goes to the Ollama text model with five tools
    (`document_intake/services/chat.py`):
-   - `list_documents`: find documents by file name, bank or vendor, type, status;
+   - `list_documents`: find documents by file name, bank or vendor, type, status, period or
+     invoice date; with counts by type and review status;
    - `document_facts`: one document's header values, row count, total debits and credits,
-     credit limit and available credit, open review issues;
-   - `find_transactions`: rows of one or all documents, filtered by words, debit or credit,
-     dates and amounts, with their count and totals.
+     largest debit and credit, lowest and highest balance (bank), printed summary and totals
+     per card (cards), taxes and line items (receipts), open review issues;
+   - `find_transactions`: rows of one or all statements, filtered by words, debit or credit,
+     dates, amounts and card; sorted by date or size; grouped by merchant, month, day, card
+     or document; with count, totals, largest, smallest and average;
+   - `receipt_totals`: receipts and invoices added up (total, subtotal, GST, HST, PST), by
+     vendor and invoice date, grouped by vendor or month;
+   - `balance_on_date`: a bank statement's last printed balance on or before a day.
 2. The model chooses the tool and its arguments. **Code** runs it: it reads the latest
    extraction result from the database and adds the amounts up with `Decimal`.
 3. The model writes the reply from what the tools returned. At most
@@ -22,6 +42,17 @@ limit and the credit left on a card, a vendor's total, which documents still nee
    found in neither is returned in `unverified_numbers` and shown under the answer
    ("Not found in the looked-up data: ... Check it"). The page also shows what was
    looked up under "What was looked up".
+5. Numbers from earlier answers do not count: the model must look them up again for each
+   question. When the reply has a number no tool returned, the model is asked once more
+   to look it up with the tools (or say it was not found); only if it still cannot, the
+   number is shown as unchecked.
+
+## Follow-up questions
+
+Each answer kept in the conversation ends with a note of the documents it looked up,
+`[Looked up: march.pdf (id ...)]`. A follow-up ("and the credits?") that names no other
+document is about that one, and the model calls the tools again with its id. Without the
+note, small models answered follow-ups from memory, or about another document.
 
 The model never sees a document's file or text, only what the tools return. A figure from a
 document that is not approved yet is said to be "not reviewed yet".
@@ -36,7 +67,8 @@ document's content.
 
 ## Credit limit and available credit
 
-Card statements now read `credit_limit` and `available_credit` from labelled lines
+Card statements now read `credit_limit`, `available_credit` and `minimum_payment` ("Minimum
+payment due", "Minimum amount due") from labelled lines
 ("Credit limit", "Account Limit", "Available credit", CIBC's "Limit" / "Available"; the
 phrases are in `CARD_SUMMARY_LABELS`). A cash advance limit is kept apart. They are shown on
 the review page and are not part of any balance check. When a statement prints a limit but
@@ -63,8 +95,11 @@ POST /api/v1/intake/chat/
 ```
 
 Answer: `{"answer", "model", "sources": [{"tool", "arguments", "result"}],
-"unverified_numbers": []}`. The model being down gives 503; a model that cannot call tools
-gives 502 with Ollama's reason.
+"unverified_numbers": [], "documents": [{"id", "file"}], "history_entry": {"role",
+"content"}}`. For a follow-up question, send back in `history` the question and
+`history_entry` (not `answer`): it carries the note of the documents looked up.
+The model being down gives 503; a model that cannot call tools gives 502 with Ollama's
+reason.
 
 The answers are as good as the stored results and the model's reading of the question:
 check a figure on the review page before relying on it.

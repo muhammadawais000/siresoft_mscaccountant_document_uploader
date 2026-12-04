@@ -295,3 +295,11 @@ class ChatAnswerSerializer(serializers.Serializer[None]):
         child=serializers.CharField(),
         help_text="Numbers in the answer that nothing looked up contains: check them.",
     )
+    documents = serializers.ListField(
+        child=serializers.DictField(child=serializers.CharField()),
+        help_text="The documents looked up: id and file.",
+    )
+    history_entry = ChatTurnSerializer(
+        help_text="The assistant turn to send back in history: the answer and a note naming "
+        "the documents looked up, so a follow-up question finds the same document."
+    )
