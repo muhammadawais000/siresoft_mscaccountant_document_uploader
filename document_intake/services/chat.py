@@ -57,6 +57,8 @@ SYSTEM_PROMPT = (
     "- Look facts up with the tools for every question, also for a follow-up: an earlier "
     "answer is not a source. Never guess a number and never add, subtract or average numbers "
     "yourself: copy amounts, dates and counts exactly as a tool returns them.\n"
+    "- A tool result may already follow the question (code looked the document up): "
+    "answer from it, and call another tool only for what it does not have.\n"
     "- Earlier answers end with [Looked up: file (id ...)]. A follow-up that names no other "
     "document is about the document looked up last: call the tool again with that id.\n"
     "- The user's documents are listed below with their ids. Pass the id as the document "
@@ -131,13 +133,87 @@ def _numbers(text: str) -> dict[Decimal, str]:
     return found
 
 
+_ISO_DATE = re.compile(r"(?<![\w-])(\d{4})-(\d{2})-(\d{2})(?![\w-])")
+_MONTHS = {
+    name: number
+    for number, names in enumerate(
+        [
+            ("january", "jan"),
+            ("february", "feb"),
+            ("march", "mar"),
+            ("april", "apr"),
+            ("may",),
+            ("june", "jun"),
+            ("july", "jul"),
+            ("august", "aug"),
+            ("september", "sep", "sept"),
+            ("october", "oct"),
+            ("november", "nov"),
+            ("december", "dec"),
+        ],
+        1,
+    )
+    for name in names
+}
+_MONTH = "|".join(sorted(_MONTHS, key=len, reverse=True))
+_DAY = r"(\d{1,2})(?:st|nd|rd|th)?"
+# "January 3, 2026", "Jan 3", "3 January 2026", "3rd Jan".
+_WORD_DATES = (
+    re.compile(rf"\b({_MONTH})\.?\s+{_DAY}\b(?:,?\s+(\d{{4}}))?", re.I),
+    re.compile(rf"\b{_DAY}\s+({_MONTH})\b\.?(?:,?\s+(\d{{4}}))?", re.I),
+)
+
+
+def _dates(text: str) -> tuple[str, list[tuple[str, int | None, int, int]]]:
+    """``text`` without its dates, and the dates: (as written, year or None, month, day)."""
+    found: list[tuple[str, int | None, int, int]] = []
+
+    def iso(match: re.Match[str]) -> str:
+        year, month, day = (int(part) for part in match.groups())
+        found.append((match.group(), year, month, day))
+        return " "
+
+    text = _ISO_DATE.sub(iso, text)
+    for order, pattern in enumerate(_WORD_DATES):
+
+        def worded(match: re.Match[str], order: int = order) -> str:
+            month_word, day = (match.group(1), match.group(2))
+            if order:
+                day, month_word = month_word, day
+            year = match.group(3)
+            found.append(
+                (
+                    match.group(),
+                    int(year) if year else None,
+                    _MONTHS[month_word.lower()],
+                    int(day),
+                )
+            )
+            return " "
+
+        text = pattern.sub(worded, text)
+    return text, found
+
+
 def unverified_numbers(answer: str, *seen: str) -> list[str]:
-    """Numbers in ``answer`` that appear in none of the ``seen`` texts (as values: "1,012.5"
-    and "1012.50" are the same number). A date's parts count as numbers too."""
-    known = set()
+    """Numbers and dates in ``answer`` that appear in none of the ``seen`` texts.
+
+    Numbers are compared as values ("1,012.5" and "1012.50" are the same). Dates are
+    compared as whole dates: a date's day or month is not proof of a count (the "03" of
+    "2026-01-03" once let a made-up "3 transactions" pass); its year is.
+    """
+    known: set[Decimal] = set()
+    days: set[tuple[int | None, int, int]] = set()
     for text in seen:
-        known |= {abs(value) for value in _numbers(_UUID.sub(" ", text))}
-    return [token for value, token in _numbers(answer).items() if abs(value) not in known]
+        rest, dates = _dates(_UUID.sub(" ", text))
+        known |= {abs(value) for value in _numbers(rest)}
+        for _, year, month, day in dates:
+            days |= {(year, month, day), (None, month, day)}
+            if year is not None:
+                known.add(Decimal(year))
+    rest, dates = _dates(answer)
+    unknown = [written for written, *day in dates if tuple(day) not in days]
+    return unknown + [token for value, token in _numbers(rest).items() if abs(value) not in known]
 
 
 # ------------------------------------------------------------------------ the tools
@@ -376,7 +452,21 @@ def _fields_of(documents: Sequence[Document]) -> dict[Any, dict[str, str]]:
     return found
 
 
-CARD_WORDS = frozenset({"visa", "mastercard", "amex", "card", "credit", "cc"})
+CARD_WORDS = frozenset({"visa", "mastercard", "card", "credit", "cc"})
+# Short names people use, added to a document's name words when its name has the long one.
+SHORT_NAMES = {
+    "american express": "amex",
+    "bank of montreal": "bmo",
+    "royal bank": "rbc",
+    "toronto dominion": "td",
+    "td canada trust": "td",
+    "canadian imperial": "cibc",
+    "scotiabank": "scotia",
+    "nova scotia": "scotia",
+    "national bank": "nbc",
+    "desjardins": "desjardins",
+    "tangerine": "tangerine",
+}
 BANK_WORDS = frozenset({"bank", "chequing", "checking", "savings", "account", "statement"})
 
 
@@ -451,7 +541,9 @@ def catalogue(user: Any) -> list[dict[str, Any]]:
 
 def _name_words(brief: Mapping[str, Any]) -> set[str]:
     name = f"{_stem(brief['file'])} {brief['institution'] or ''}".lower()
-    return set(re.findall(r"[^\W_]+", name))
+    words = set(re.findall(r"[^\W_]+", name))
+    joined = " ".join(re.findall(r"[^\W_]+", name))
+    return words | {short for long, short in SHORT_NAMES.items() if long in joined}
 
 
 def _type_matches(word: str, brief: Mapping[str, Any]) -> bool:
@@ -991,6 +1083,20 @@ def _follow_up_document(question: str, turns: Sequence[Mapping[str, str]]) -> st
     return ""
 
 
+def _look_up(user: Any, call: ToolCall, messages: list[dict[str, Any]], sources: list[Any]) -> None:
+    """Run a tool for the model, as if it had asked for it."""
+    result = run_tool(user, call)
+    sources.append({"tool": call.name, "arguments": call.arguments, "result": result})
+    messages.append(
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [{"function": {"name": call.name, "arguments": call.arguments}}],
+        }
+    )
+    messages.append({"role": "tool", "tool_name": call.name, "content": json.dumps(result)})
+
+
 def _converse(
     user: Any,
     provider: ExtractionProvider,
@@ -1084,6 +1190,12 @@ def ask(
         return unverified_numbers(text, seen, listing, *asked)
 
     default = named[0]["id"] if len(named) == 1 else _follow_up_document(question, turns)
+    if default:
+        # Seen with qwen2.5:7b: after the first answer the model copied the plain answers
+        # in the history and stopped calling tools, making numbers up. When code knows the
+        # document, it looks the facts up itself; the model only words the answer (and
+        # can still call find_transactions for more).
+        _look_up(user, ToolCall("document_facts", {"document": default}), messages, sources)
     answer, model = _converse(user, provider, messages, sources, default)
     unverified = check(answer)
     corrected = False

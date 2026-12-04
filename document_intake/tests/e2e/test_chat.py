@@ -241,10 +241,17 @@ def test_the_model_looks_up_then_answers_from_the_results(user, bank) -> None:
     reply = chat.ask(user, "Lakeshore ki total debits kitni hain?", provider=model)
 
     assert reply.answer == "Total debits: 1012.50."
-    assert [s["tool"] for s in reply.sources] == ["list_documents", "document_facts"]
+    # Code looked the named document up first; then the model's own two calls.
+    assert [s["tool"] for s in reply.sources] == [
+        "document_facts",
+        "list_documents",
+        "document_facts",
+    ]
     first_messages, tools = model.turns[0]
     assert first_messages[0]["role"] == "system"
-    assert first_messages[-1] == {
+    assert first_messages[-1]["role"] == "tool"
+    assert json.loads(first_messages[-1]["content"])["total_debits"] == "1012.50"
+    assert first_messages[-3] == {
         "role": "user",
         "content": "Lakeshore ki total debits kitni hain?\n"
         f"[This question names: lakeshore-march.pdf (id {bank.pk})]",
@@ -695,13 +702,14 @@ def test_the_question_names_its_document_for_the_model(user, same_bank, bmo_card
     bank, _ = same_bank
     model = Script(says("ok"))
     chat.ask(user, "total transaction in RBC statement", provider=model)
-    assert model.turns[0][0][-1]["content"].endswith(f"(id {bank.pk})]")
+    assert model.turns[0][0][-3]["content"].endswith(f"(id {bank.pk})]")
     model = Script(says("ok"))
     chat.ask(user, "how many transaction in bmo cc", provider=model)
-    assert f"(id {bmo_card.pk})]" in model.turns[0][0][-1]["content"]
+    assert f"(id {bmo_card.pk})]" in model.turns[0][0][-3]["content"]
     model = Script(says("ok"))
     chat.ask(user, "how many documents?", provider=model)
     assert "This question names" not in model.turns[0][0][-1]["content"]
+    assert model.turns[0][0][-1]["role"] == "user"  # nothing looked up for it
 
 
 def test_no_match_lists_the_documents_there_are(user, same_bank) -> None:
@@ -731,7 +739,7 @@ def test_the_document_named_in_the_question_is_used_when_left_out(
         says("2 transactions."),
     )
     answer = chat.ask(user, "how many transaction in bmo cc", provider=model)
-    assert answer.sources[0]["result"]["count"] == 2  # not every card's rows
+    assert answer.sources[-1]["result"]["count"] == 2  # not every card's rows
     assert answer.documents == [{"id": str(bmo_card.pk), "file": "BMO CC.pdf"}]
 
 
@@ -742,7 +750,48 @@ def test_a_follow_up_without_a_document_uses_the_last_one(user, same_bank, bmo_c
     ]
     model = Script(calls(("find_transactions", {"kind": "debit"})), says("1 debit."))
     answer = chat.ask(user, "and debits?", history=history, provider=model)
-    assert answer.sources[0]["result"]["document"]["file"] == "BMO CC.pdf"
+    assert answer.sources[0]["result"]["file"] == "BMO CC.pdf"  # facts looked up by code
+    assert answer.sources[-1]["result"]["document"]["file"] == "BMO CC.pdf"
     model = Script(calls(("find_transactions", {"kind": "debit"})), says("2 debits."))
     answer = chat.ask(user, "debits in all statements?", history=history, provider=model)
+    assert len(answer.sources) == 1
     assert "document" not in answer.sources[0]["result"]
+
+
+# ------------------------------------------- the model stops calling tools (server, 7b)
+
+
+def test_facts_are_looked_up_by_code_for_a_follow_up(user, same_bank, bmo_card) -> None:
+    # Seen: "total debits in it" answered 1,234.56 with no tool called.
+    first = chat.ask(user, "how many transaction in RBC statement", provider=Script(says("1")))
+    history = [{"role": "user", "content": "rows?"}, chat.history_entry(first)]
+    model = Script(says("Total debits are 0.00."))  # calls no tool at all
+    answer = chat.ask(user, "total debits in it", history=history, provider=model)
+    assert answer.sources[0]["result"]["file"] == "RBC statement.pdf"
+    assert answer.unverified_numbers == []
+    assert first.unverified_numbers == []  # "1" row: from the facts code looked up
+
+
+def test_a_count_is_not_proved_by_a_date(user, bmo_card) -> None:
+    # Seen: "There are 3 transactions in the BMO CC statement" passed because of "-03".
+    assert chat.unverified_numbers("There are 3 rows.", '{"date": "2026-01-03"}') == ["3"]
+    assert chat.unverified_numbers("On 2026-01-03.", '{"date": "2026-01-03"}') == []
+    assert chat.unverified_numbers("On January 3, 2026.", '{"d": "2026-01-03"}') == []
+    assert chat.unverified_numbers("On 3rd Jan.", '{"d": "2026-01-03"}') == []
+    assert chat.unverified_numbers("In 2026.", '{"d": "2026-01-03"}') == []
+    assert chat.unverified_numbers("On Jan 4, 2026.", '{"d": "2026-01-03"}') == ["Jan 4, 2026"]
+
+
+def test_short_bank_names_find_the_long_ones(user) -> None:
+    amex = statement(
+        user,
+        "Statement Feb.pdf",
+        DocType.CREDIT_CARD_STATEMENT,
+        {"institution_name": "American Express"},
+        [("2026-02-01", "Taxi", "9.00", None)],
+    )
+    statement(user, "other.pdf", DocType.BANK_STATEMENT, {"institution_name": "Scotiabank"}, [])
+    assert chat.match_documents(user, "total number of transaction in amex statement")[0][
+        "id"
+    ] == str(amex.pk)
+    assert chat.document_facts(user, "scotia")["institution"] == "Scotiabank"

@@ -47,6 +47,20 @@ expense is deductible): it says so instead of guessing.
    to look it up with the tools (or say it was not found); only if it still cannot, the
    number is shown as unchecked.
 
+## Finding the document, whatever the model does
+
+Small models (seen with qwen2.5:7b) stop calling tools after the first answer, guess file
+names, or send the document under another argument name. So code does not rely on them:
+
+- The system prompt lists the user's documents with their ids.
+- Code finds the document the question names (file and bank names, short names such as
+  amex, bmo, rbc, td, cibc, scotia; "cc" / "visa" / "chequing" pick the type) and **looks
+  its facts up itself** before the model answers. A follow-up that names no document uses
+  the one the last answer looked up, unless it asks about all ("all", "sab", "every").
+- That document is also used when the model leaves the document out of a tool call;
+  `file`, `id`, `name` are taken as `document`, "merchant" as `description`.
+- Dates are checked as whole dates: the day of a date never proves a count.
+
 ## Follow-up questions
 
 Each answer kept in the conversation ends with a note of the documents it looked up,
