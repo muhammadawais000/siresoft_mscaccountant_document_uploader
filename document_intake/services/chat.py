@@ -57,6 +57,10 @@ SYSTEM_PROMPT = (
     "- Look facts up with the tools for every question, also for a follow-up: an earlier "
     "answer is not a source. Never guess a number and never add, subtract or average numbers "
     "yourself: copy amounts, dates and counts exactly as a tool returns them.\n"
+    "- How many transactions: give the count, and the largest and smallest debit and "
+    "credit from the tool result (date, description, amount). The page lists every "
+    "transaction under your answer: do not list them all.\n"
+    "- Never copy the [Looked up: ...] or [This question names: ...] notes into a reply.\n"
     "- A tool result may already follow the question (code looked the document up): "
     "answer from it, and call another tool only for what it does not have.\n"
     "- Earlier answers end with [Looked up: file (id ...)]. A follow-up that names no other "
@@ -87,7 +91,8 @@ CORRECTION = (
     "If the tools do not have it, say it was not found."
 )
 LOOKED_UP = "[Looked up: {documents}]"
-_LOOKED_UP_LINE = re.compile(r"^\s*\[Looked up:[^\]]*\]\s*$", re.M)
+# The notes code adds, wherever the model copies them into its answer.
+_NOTES = re.compile(r"[ \t]*\[(?:Looked up|This question names):[^\]]*\]")
 
 
 @dataclass
@@ -100,6 +105,9 @@ class ChatAnswer:
     unverified_numbers: list[str] = field(default_factory=list)
     # The documents the tools read ({"id", "file"}), so a follow-up question can name them.
     documents: list[dict[str, str]] = field(default_factory=list)
+    # Every transaction of the statement asked about, listed on the page under the answer
+    # (read by code; never sent to the model). None when the question was not about rows.
+    table: dict[str, Any] | None = None
 
     @property
     def history_note(self) -> str:
@@ -211,7 +219,7 @@ def unverified_numbers(answer: str, *seen: str) -> list[str]:
             days |= {(year, month, day), (None, month, day)}
             if year is not None:
                 known.add(Decimal(year))
-    rest, dates = _dates(answer)
+    rest, dates = _dates(_UUID.sub(" ", answer))
     unknown = [written for written, *day in dates if tuple(day) not in days]
     return unknown + [token for value, token in _numbers(rest).items() if abs(value) not in known]
 
@@ -821,7 +829,9 @@ def find_transactions(
     doc_type: str = "",
     sort: str = "date",
     group_by: str = "",
+    row_limit: int | None = None,
 ) -> Any:
+    """``row_limit`` (not offered to the model): rows to list, CHAT_MAX_ROWS by default."""
     if text and not document:
         # Small models put the document's name in "text" ("RBC statement"): when no
         # description has those words but a document is named by them, use it.
@@ -864,7 +874,7 @@ def find_transactions(
         found.sort(key=_size, reverse=True)
     elif sort == "smallest":
         found.sort(key=_size)
-    limit = int(intake_settings.CHAT_MAX_ROWS)
+    limit = int(row_limit or intake_settings.CHAT_MAX_ROWS)
     answer: dict[str, Any] = {}
     if named is not None:
         answer["document"] = _ref(named)
@@ -993,7 +1003,9 @@ VALUE_ALIASES = {
 }
 
 
-def run_tool(user: Any, call: ToolCall, default_document: str = "") -> Any:
+def run_tool(
+    user: Any, call: ToolCall, default_document: str = "", row_limit: int | None = None
+) -> Any:
     """The tool's result, or ``{"error": ...}`` for the model to read.
 
     Small models get the arguments slightly wrong, so: an argument under another usual name
@@ -1025,6 +1037,8 @@ def run_tool(user: Any, call: ToolCall, default_document: str = "") -> Any:
         arguments[key] = value
     if default_document and "document" in allowed and not arguments.get("document"):
         arguments["document"] = default_document
+    if row_limit and call.name == "find_transactions":
+        arguments["row_limit"] = row_limit
     try:
         return runner(user, **arguments)
     except ToolError as exc:
@@ -1129,7 +1143,7 @@ def _converse(
             result = run_tool(user, call, default_document)
             sources.append({"tool": call.name, "arguments": call.arguments, "result": result})
             messages.append({"role": "tool", "tool_name": call.name, "content": json.dumps(result)})
-    return _LOOKED_UP_LINE.sub("", reply_text).strip(), model
+    return _NOTES.sub("", reply_text).strip(), model
 
 
 def looked_up(sources: Sequence[Mapping[str, Any]]) -> list[dict[str, str]]:
@@ -1147,6 +1161,67 @@ def looked_up(sources: Sequence[Mapping[str, Any]]) -> list[dict[str, str]]:
             if isinstance(item, dict) and item.get("id") and item.get("file"):
                 found.setdefault(str(item["id"]), {"id": str(item["id"]), "file": item["file"]})
     return list(found.values())
+
+
+def asks_for_transactions(question: str) -> bool:
+    """Is the question about a statement's rows? Forgiving of typing slips
+    ("trasaction", "transection") and Roman Urdu ("len den")."""
+    text = question.lower()
+    words = re.findall(r"[^\W_]+", text)
+    return bool(
+        any(w.startswith("tra") and ("tion" in w or "sion" in w) for w in words)
+        or {"txn", "txns", "rows", "entries", "entry"} & set(words)
+        or re.search(r"\b(len|lain)\s*-?\s*(den|dain)\b", text)
+    )
+
+
+TABLE_SIDES = (
+    ("largest_debit", "Highest debit", "debit"),
+    ("smallest_debit", "Lowest debit", "debit"),
+    ("largest_credit", "Highest credit", "credit"),
+    ("smallest_credit", "Lowest credit", "credit"),
+)
+
+
+def transaction_table(user: Any, sources: Sequence[Mapping[str, Any]]) -> dict[str, Any] | None:
+    """Every row of the last one-statement transaction lookup, for the page.
+
+    The lookup is run again with the same arguments and CHAT_TABLE_MAX_ROWS rows; the
+    highest and lowest debit and credit are marked. None when nothing fits (no statement,
+    grouped totals, no rows).
+    """
+    for source in reversed(sources):
+        result = source.get("result")
+        if source.get("tool") != "find_transactions" or not isinstance(result, dict):
+            continue
+        if "document" not in result or not result.get("count"):
+            return None
+        arguments = dict(source.get("arguments") or {})
+        arguments.update(document=result["document"]["id"], group_by="")
+        call = ToolCall("find_transactions", arguments)
+        full = run_tool(user, call, row_limit=int(intake_settings.CHAT_TABLE_MAX_ROWS))
+        if "transactions" not in full:
+            return None
+        rows = [dict(row) for row in full["transactions"]]
+        highlights = []
+        for key, label, side in TABLE_SIDES:
+            if not (best := full.get(key)):
+                continue
+            highlights.append({"label": label, **best})
+            for row in rows:
+                if all(row.get(k) == best.get(k) for k in ("date", "description", side)):
+                    row.setdefault("marks", []).append(label)
+                    break
+        return {
+            "file": result["document"]["file"],
+            "count": full["count"],
+            "shown": len(rows),
+            "total_debits": full["total_debits"],
+            "total_credits": full["total_credits"],
+            "highlights": highlights,
+            "rows": rows,
+        }
+    return None
 
 
 def ask(
@@ -1196,6 +1271,9 @@ def ask(
         # document, it looks the facts up itself; the model only words the answer (and
         # can still call find_transactions for more).
         _look_up(user, ToolCall("document_facts", {"document": default}), messages, sources)
+        if asks_for_transactions(question):
+            call = ToolCall("find_transactions", {"document": default})
+            _look_up(user, call, messages, sources)
     answer, model = _converse(user, provider, messages, sources, default)
     unverified = check(answer)
     corrected = False
@@ -1217,4 +1295,5 @@ def ask(
         },
     )
     answer = answer or NO_ANSWER
-    return ChatAnswer(answer, model, sources, unverified, looked_up(sources))
+    table = transaction_table(user, sources) if asks_for_transactions(question) else None
+    return ChatAnswer(answer, model, sources, unverified, looked_up(sources), table)

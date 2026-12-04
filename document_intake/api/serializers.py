@@ -299,6 +299,12 @@ class ChatAnswerSerializer(serializers.Serializer[None]):
         child=serializers.DictField(child=serializers.CharField()),
         help_text="The documents looked up: id and file.",
     )
+    transactions_table = serializers.DictField(
+        allow_null=True,
+        help_text="For a question about a statement's transactions: every row (up to "
+        "CHAT_TABLE_MAX_ROWS), with the highest and lowest debit and credit marked. "
+        "Read from the database, not written by the model.",
+    )
     history_entry = ChatTurnSerializer(
         help_text="The assistant turn to send back in history: the answer and a note naming "
         "the documents looked up, so a follow-up question finds the same document."

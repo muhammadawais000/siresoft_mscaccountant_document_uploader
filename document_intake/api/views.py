@@ -137,6 +137,7 @@ class ChatView(APIView):
                 "sources": answer.sources,
                 "unverified_numbers": answer.unverified_numbers,
                 "documents": answer.documents,
+                "transactions_table": answer.table,
                 # Send this back in ``history`` (after the question) for follow-up questions.
                 "history_entry": chat.history_entry(answer),
             }

@@ -855,6 +855,7 @@ def chat_ask(request: HttpRequest) -> HttpResponse:
         "answer": answer.answer,
         "sources": [source_view(source) for source in answer.sources],
         "unverified": answer.unverified_numbers,
+        "table": answer.table,
         "history_json": json.dumps(chat.clean_history(history)),
     }
     return render(request, "document_intake/partials/chat_turn.html", context)

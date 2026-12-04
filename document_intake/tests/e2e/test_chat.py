@@ -117,6 +117,11 @@ class Script(ExtractionProvider):
         return reply(messages) if callable(reply) else reply
 
 
+def last_question(model: Script) -> str:
+    """The user message of the model's first turn (code's own lookups come after it)."""
+    return next(m for m in reversed(model.turns[0][0]) if m["role"] == "user")["content"]
+
+
 def calls(*pairs: tuple[str, dict[str, Any]]) -> ChatReply:
     return ChatReply("", tuple(ToolCall(name, args) for name, args in pairs), "script-text")
 
@@ -702,10 +707,10 @@ def test_the_question_names_its_document_for_the_model(user, same_bank, bmo_card
     bank, _ = same_bank
     model = Script(says("ok"))
     chat.ask(user, "total transaction in RBC statement", provider=model)
-    assert model.turns[0][0][-3]["content"].endswith(f"(id {bank.pk})]")
+    assert last_question(model).endswith(f"(id {bank.pk})]")
     model = Script(says("ok"))
     chat.ask(user, "how many transaction in bmo cc", provider=model)
-    assert f"(id {bmo_card.pk})]" in model.turns[0][0][-3]["content"]
+    assert f"(id {bmo_card.pk})]" in last_question(model)
     model = Script(says("ok"))
     chat.ask(user, "how many documents?", provider=model)
     assert "This question names" not in model.turns[0][0][-1]["content"]
@@ -795,3 +800,78 @@ def test_short_bank_names_find_the_long_ones(user) -> None:
         "id"
     ] == str(amex.pk)
     assert chat.document_facts(user, "scotia")["institution"] == "Scotiabank"
+
+
+# --------------------------------------------- the list of transactions under the answer
+
+
+def test_a_note_copied_into_the_sentence_is_removed_and_not_checked(user, bmo_card) -> None:
+    # Seen: "... smallest debit is $3.99. [Looked up: CIBC Visa.pdf (id 49ecf1af-28ad-...)]"
+    # gave "Not found in the looked-up data: 49, 28, 3".
+    note = f"[Looked up: BMO CC.pdf (id {bmo_card.pk})]"
+    model = Script(says(f"There are 2 transactions. {note}"))
+    answer = chat.ask(user, "how many transactions in bmo cc", provider=model)
+    assert answer.answer == "There are 2 transactions."
+    assert answer.unverified_numbers == []
+    assert chat.unverified_numbers(f"id {bmo_card.pk}", "") == []
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "how many transactions in bmo cc",
+        "total trasaction in BMO CC",
+        "bmo cc ki saari transections dikhao",
+        "bmo cc mein kitni entries hain",
+        "bmo cc ka len den",
+    ],
+)
+def test_a_question_about_rows_lists_them_under_the_answer(user, bmo_card, question) -> None:
+    answer = chat.ask(user, question, provider=Script(says("2 transactions.")))
+    table = answer.table
+    assert table is not None
+    assert (table["file"], table["count"], table["shown"]) == ("BMO CC.pdf", 2, 2)
+    assert [row["description"] for row in table["rows"]] == ["AMAZON.CA", "PAYMENT"]
+    labels = {item["label"]: item for item in table["highlights"]}
+    assert labels["Highest debit"]["debit"] == "20.00"
+    assert labels["Highest credit"]["credit"] == "20.00"
+    assert table["rows"][0]["marks"] == ["Highest debit", "Lowest debit"]
+
+
+def test_the_list_is_not_cut_at_the_models_row_limit(user, settings) -> None:
+    settings.DOCUMENT_INTAKE = {**settings.DOCUMENT_INTAKE, "CHAT_MAX_ROWS": 2}
+    rows = [(f"2026-03-{day:02d}", f"Shop {day}", f"{day}.00", None) for day in range(1, 8)]
+    statement(user, "Long CC.pdf", DocType.CREDIT_CARD_STATEMENT, {}, rows)
+    model = Script(says("7 transactions."))
+    answer = chat.ask(user, "how many transactions in long cc", provider=model)
+    sent = json.loads(model.turns[0][0][-1]["content"])
+    assert sent["shown"] == 2  # the model gets a few rows
+    assert answer.table["shown"] == 7  # the page lists them all
+    assert answer.table["highlights"][0]["debit"] == "7.00"
+
+
+def test_other_questions_have_no_list(user, bmo_card) -> None:
+    answer = chat.ask(user, "bmo cc closing balance", provider=Script(says("ok")))
+    assert answer.table is None
+    assert [s["tool"] for s in answer.sources] == ["document_facts"]
+
+
+def test_the_page_shows_the_list(client, user, bmo_card, monkeypatch) -> None:
+    client.force_login(user)
+    monkeypatch.setattr(chat, "get_provider", lambda: Script(says("2 transactions.")))
+    turn = client.post(
+        reverse("document_intake:chat-ask"), {"message": "transactions in bmo cc"}, **HTMX
+    )
+    assert b"BMO CC.pdf: 2 transactions" in turn.content
+    assert b"AMAZON.CA" in turn.content
+    assert b"Highest debit" in turn.content
+    assert b"chat__row--marked" in turn.content
+
+
+def test_api_returns_the_list(auth_client, bmo_card, monkeypatch) -> None:
+    monkeypatch.setattr(chat, "get_provider", lambda: Script(says("2 transactions.")))
+    body = auth_client.post(CHAT_API, {"message": "bmo cc transactions"}, format="json").json()
+    assert body["transactions_table"]["count"] == 2
+    monkeypatch.setattr(chat, "get_provider", lambda: Script(says("Hello.")))
+    body = auth_client.post(CHAT_API, {"message": "hello"}, format="json").json()
+    assert body["transactions_table"] is None

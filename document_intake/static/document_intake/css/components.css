@@ -704,3 +704,9 @@ details.panel[open] > summary::after { content: "▾"; }
 .chat__facts dt { color: var(--c-ink-muted); }
 .chat__facts dd { margin: 0; font-variant-numeric: tabular-nums; }
 .chat__check { margin: var(--sp-2) 0 0; }
+.chat__table { margin-top: var(--sp-2); font-size: var(--fs-sm); }
+.chat__rows { max-height: 360px; overflow: auto; margin-top: var(--sp-2); }
+.chat__rows .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.chat__row--marked { background: var(--c-warn-bg); font-weight: var(--fw-semibold); }
+.chat__card { color: var(--c-ink-muted); }
+.chat__msg--wide { max-width: none; }

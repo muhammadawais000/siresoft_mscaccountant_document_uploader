@@ -1,10 +1,47 @@
 <div class="chat__msg chat__msg--user">{{ question|linebreaksbr }}</div>
-<div class="chat__msg chat__msg--bot">
+<div class="chat__msg chat__msg--bot{% if table %} chat__msg--wide{% endif %}">
   <div>{{ answer|linebreaksbr }}</div>
   {% if unverified %}
   <p class="notice notice--warn chat__check">
     Not found in the looked-up data: {{ unverified|join:", " }}. Check {{ unverified|length|pluralize:"it,them" }} on the document before using {{ unverified|length|pluralize:"it,them" }}.
   </p>
+  {% endif %}
+  {% if table %}
+  <div class="chat__table">
+    <div class="chat__source-title">
+      {{ table.file }}: {{ table.count }} transaction{{ table.count|pluralize }}{% if table.shown < table.count %} (first {{ table.shown }} shown){% endif %}
+    </div>
+    {% if table.highlights %}
+    <dl class="chat__facts">
+      {% for item in table.highlights %}
+      <dt>{{ item.label }}</dt>
+      <dd>{{ item.debit|default:item.credit }} &middot; {{ item.date|default_if_none:"" }} &middot; {{ item.description }}</dd>
+      {% endfor %}
+      <dt>Total debits</dt><dd>{{ table.total_debits }}</dd>
+      <dt>Total credits</dt><dd>{{ table.total_credits }}</dd>
+    </dl>
+    {% endif %}
+    <div class="table-wrap chat__rows">
+      <table class="data-table">
+        <thead>
+          <tr><th scope="col">#</th><th scope="col">Date</th><th scope="col">Description</th><th scope="col">Debit</th><th scope="col">Credit</th><th scope="col">Balance</th><th scope="col"></th></tr>
+        </thead>
+        <tbody>
+          {% for row in table.rows %}
+          <tr{% if row.marks %} class="chat__row--marked"{% endif %}>
+            <td>{{ forloop.counter }}</td>
+            <td>{{ row.date|default_if_none:"" }}</td>
+            <td>{{ row.description }}{% if row.card %} <span class="chat__card">(card {{ row.card }})</span>{% endif %}</td>
+            <td class="num">{{ row.debit|default_if_none:"" }}</td>
+            <td class="num">{{ row.credit|default_if_none:"" }}</td>
+            <td class="num">{{ row.balance|default_if_none:"" }}</td>
+            <td>{{ row.marks|join:", " }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
   {% endif %}
   {% if sources %}
   <details class="chat__sources">

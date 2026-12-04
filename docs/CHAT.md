@@ -61,6 +61,15 @@ names, or send the document under another argument name. So code does not rely o
   `file`, `id`, `name` are taken as `document`, "merchant" as `description`.
 - Dates are checked as whole dates: the day of a date never proves a count.
 
+## The list of transactions
+
+A question about a statement's transactions ("how many transactions in BMO CC", also
+"trasaction", "entries", "len den") shows, under the answer, every transaction of that
+statement (up to `CHAT_TABLE_MAX_ROWS`, 1000) with the highest and lowest debit and credit
+marked, and the totals. Code reads the list from the database; the model only gets a few
+rows (`CHAT_MAX_ROWS`) and is told not to list them all. The API returns it as
+`transactions_table` (null for other questions).
+
 ## Follow-up questions
 
 Each answer kept in the conversation ends with a note of the documents it looked up,
@@ -98,6 +107,7 @@ no available credit, the chat works it out as limit minus new balance and says s
 | `CHAT_MAX_TOOL_ROUNDS` | 4 | |
 | `CHAT_MAX_HISTORY` | 10 | Earlier turns sent with a question |
 | `CHAT_MAX_ROWS` | 25 | Documents or transactions listed per tool call (totals cover all) |
+| `CHAT_TABLE_MAX_ROWS` | 1000 | Transactions listed on the page under an answer |
 | `CHAT_RATE` | `30/minute` | Questions per user |
 
 ## API
@@ -109,8 +119,8 @@ POST /api/v1/intake/chat/
 ```
 
 Answer: `{"answer", "model", "sources": [{"tool", "arguments", "result"}],
-"unverified_numbers": [], "documents": [{"id", "file"}], "history_entry": {"role",
-"content"}}`. For a follow-up question, send back in `history` the question and
+"unverified_numbers": [], "documents": [{"id", "file"}], "transactions_table": null,
+"history_entry": {"role", "content"}}`. For a follow-up question, send back in `history` the question and
 `history_entry` (not `answer`): it carries the note of the documents looked up.
 The model being down gives 503; a model that cannot call tools gives 502 with Ollama's
 reason.

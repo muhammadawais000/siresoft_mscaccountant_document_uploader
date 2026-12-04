@@ -52,6 +52,9 @@ DEFAULTS: dict[str, Any] = {
     "CHAT_MAX_TOOL_ROUNDS": 4,
     "CHAT_MAX_HISTORY": 10,
     "CHAT_MAX_ROWS": 25,
+    # Transactions listed on the page under an answer about one statement (not sent to
+    # the model).
+    "CHAT_TABLE_MAX_ROWS": 1000,
     "CHAT_RATE": "30/minute",
     # In-call retries for transport errors / malformed JSON before the task-level retry.
     "OLLAMA_MAX_RETRIES": 2,
