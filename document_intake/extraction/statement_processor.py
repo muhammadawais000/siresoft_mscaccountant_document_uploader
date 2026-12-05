@@ -57,6 +57,27 @@ class PrintedSummary(_Printed):
     minimum_payment: str | None = None
 
 
+# Summary values that are amounts (the rest are names and dates).
+SUMMARY_AMOUNT_KEYS = (
+    "previous_balance",
+    "new_balance",
+    "payments",
+    "payments_and_credits",
+    "purchases_and_other_charges",
+    "net_purchases",
+    "cash_advances",
+    "interest",
+    "fees",
+    "adjustments",
+    "other_charges",
+    "other_credits",
+    "credit_limit",
+    "available_credit",
+    "cash_advance_limit",
+    "minimum_payment",
+)
+
+
 class PrintedSection(_Printed):
     card_last4: str | None = None
     total_credits: str | None = None
@@ -433,6 +454,52 @@ def label_patterns(labels: Mapping[str, list[str]]) -> list[tuple[str, re.Patter
     return [(key, re.compile(_phrase(phrase), re.I)) for key, phrase in pairs]
 
 
+# A row of an interest rate chart: a rate without "$" or "%" (the "%" is in the heading, or
+# lost by OCR), then a balance with "$" ("Purchases & Fees 19.99 $3,261.53", RBC). Neither
+# number is a summary value: not "fees 19.99", not purchases 3,261.53. A rate printed with
+# "%" ("PURCHASE INTEREST 19.99% $76.38", a transaction) is never taken for an amount anyway.
+_RATE_ROW = re.compile(
+    r"(?<![\d.,$§])(?P<rate>\d{1,2}\.\d{2,3})\s+"
+    r"(?P<balance>[-+]?[$§]\s?-?(?:\d{1,3}(?:,\d{3})+|\d+)\.\d{2})(?!\d)"
+)
+
+
+_DATED_LINE = re.compile(
+    r"^\s*(?:[A-Z0-9*#]{1,6}\s+)?(?:[A-Z]{3}\.?\s?\d{1,2}|\d{1,2}/\d{1,2})\b", re.I
+)
+
+
+def _rate_row(line: str, at: int = 0) -> re.Match[str] | None:
+    """The rate chart row starting at ``at`` (or anywhere when 0), with a rate of 1 to 99.99
+    (a 0.00 next to an amount is a summary value: CIBC's "Interest 0.00 Limit ..."). A line
+    that starts with a date is a transaction ("12/04 12/08 SHOP 13.26 1.72 $14.98", BMO's
+    tax columns), never a chart row."""
+    if _DATED_LINE.match(line):
+        return None
+    for match in _RATE_ROW.finditer(line, at):
+        if at and match.start() != at:
+            return None
+        if Decimal("1") <= Decimal(match["rate"]) < Decimal("100"):
+            return match
+    return None
+
+
+def rate_chart_amounts(pages: Sequence[str]) -> set[Decimal]:
+    """Balances printed only in an interest rate chart, not on any other line."""
+    chart: set[Decimal] = set()
+    elsewhere: set[Decimal] = set()
+    for page in pages:
+        for line in page.splitlines():
+            rows = [m for m in _RATE_ROW.finditer(line) if _rate_row(line, m.start())]
+            parsed = [parse_printed_amount(m["balance"].replace("§", "$")) for m in rows]
+            balances = {abs(value) for value in parsed if value is not None}
+            chart |= balances
+            for value in TextRow(0, line, "").amounts:
+                if abs(value) not in balances:
+                    elsewhere.add(abs(value))
+    return chart - elsewhere
+
+
 def _summary_on_line(
     line: str, patterns: list[tuple[str, re.Pattern[str]]]
 ) -> list[tuple[str, str]]:
@@ -449,6 +516,9 @@ def _summary_on_line(
         limit = spans[i + 1][0] if i + 1 < len(spans) else len(line)
         amount = _AMT_RE.search(line, end, min(limit, end + _GAP + 20))
         if amount and amount.start() - end <= _GAP:
+            start = amount.start() + len(amount.group()) - len(amount.group().lstrip())
+            if _rate_row(line, start):
+                continue  # a rate chart row, not this label's amount
             found.append((key, amount.group().replace(" ", "")))
     return found
 
@@ -601,6 +671,16 @@ def merge_pages(answers: Sequence[tuple[int, PrintedPage]], pages: Sequence[str]
             if summary[key] is None and value is not None and value.strip():
                 summary[key] = value
     model_summary = dict(summary)
+    # The model sometimes copies a rate chart's balance as a summary value (RBC: "Purchases
+    # & Fees ... $3,261.53" as purchases). An amount the text prints only there is dropped.
+    chart = rate_chart_amounts(pages)
+    for key in SUMMARY_AMOUNT_KEYS:
+        try:
+            value = parse_printed_amount(summary[key])
+        except ParseError:
+            continue
+        if value is not None and abs(value) in chart:
+            summary[key] = None
     from_text = read_summary(pages)
     summary.update(from_text)
     for key in ("statement_date", "period_start", "period_end", "payment_due_date"):

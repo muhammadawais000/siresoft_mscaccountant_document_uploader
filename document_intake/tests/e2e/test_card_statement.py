@@ -527,3 +527,39 @@ def test_model_road_amex_rewards_page_and_double_row(auth_client, user) -> None:
     assert len(data["debits"]) == 3
     assert data["checks"]["closing_ok"] is True
     assert any("not a transaction" in w for w in data["warnings"])
+
+
+def test_model_totals_that_do_not_fit_the_balances_are_not_used() -> None:
+    """Checked when the statement is shown, so a result read before this rule is fixed
+    without a reprocess (seen: an RBC scan read with purchases 3,261.53 from the rate
+    chart and payments 86.00, the minimum payment)."""
+    from decimal import Decimal
+
+    from document_intake.extraction import statement_processor as processor
+    from document_intake.services.card_statement import _fit_model_summary
+
+    def card_row(n: int, amount: str) -> processor.CardRow:
+        return processor.CardRow(
+            id=str(n), line_no=n, date=None, description="x", amount=Decimal(amount)
+        )
+
+    rows = [card_row(1, "-1000.00"), card_row(2, "25.00")]
+    summary = dict.fromkeys(
+        ("payments", "purchases_and_other_charges", "net_purchases", "interest"), None
+    )
+    summary |= {
+        "payments": Decimal("40.00"),
+        "purchases_and_other_charges": Decimal("975.00"),
+        "interest": Decimal("25.00"),
+    }
+    chart = ["Purchases & Fees 19.99 $975.00"]
+    fitted, dropped, notes = _fit_model_summary(
+        summary, rows, Decimal("2000.00"), Decimal("1025.00"), chart
+    )
+    assert dropped == {"payments", "purchases_and_other_charges"}
+    assert fitted["interest"] == Decimal("25.00")
+    assert len(notes) == 2
+    # Balances that do not add up prove nothing: the model's totals stay for the checks.
+    fitted, dropped, _ = _fit_model_summary(summary, rows, Decimal("2000.00"), Decimal("9.99"), [])
+    assert dropped == set()
+    assert fitted["payments"] == Decimal("40.00")

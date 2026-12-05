@@ -65,6 +65,12 @@ The code then checks the model's numbers against OCR's text, as it does with a P
 - if OCR and the model disagree on a sign, OCR's is used and the statement needs review;
 - the row count from OCR only asks for a look (OCR can join or split lines);
 - receipts and invoices: subtotal, taxes and total must appear in the OCR text.
+- an interest rate chart row ("Purchases & Fees 19.99 $3,261.53", RBC) is never a summary
+  value: not fees 19.99, and a balance printed only there is not taken as purchases;
+- when no summary total could be read by its label, the model's totals are used only if
+  they fit: when the transactions add up exactly from the previous to the new balance, a
+  model total that differs (RBC's minimum payment read as payments) is not used, and a
+  note says so. This is decided when the statement is shown, so older results benefit too.
 
 The review page shows "Vision model, checked with OCR". Without Tesseract installed
 (`OCR_ENABLED`, `OCR_COMMAND` in `DOCUMENT_INTAKE`) the vision model's answer stands alone and

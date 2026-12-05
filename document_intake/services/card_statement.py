@@ -147,6 +147,78 @@ def _summary(
     return values
 
 
+_LABEL = {
+    "payments": "payments",
+    "payments_and_credits": "payments and credits",
+    "other_credits": "other credits",
+    "purchases_and_other_charges": "purchases",
+    "net_purchases": "net purchases",
+}
+_CREDIT_SIDE = ("payments", "payments_and_credits", "other_credits")
+_DEBIT_SIDE = ("purchases_and_other_charges", "net_purchases")
+
+
+def _fit_model_summary(
+    summary: dict[str, Decimal | None],
+    rows: list[processor.CardRow],
+    previous: Decimal | None,
+    printed: Decimal | None,
+    pages: list[str],
+) -> tuple[dict[str, Decimal | None], set[str], list[str]]:
+    """Summary totals only the model read (none could be read by label), checked by code.
+
+    Seen on an RBC scan: the model gave the interest rate chart's balance (3,261.53) as
+    purchases and the minimum payment (86.00) as payments. So:
+    - an amount the text prints only in a rate chart is not a summary total;
+    - when the transactions add up exactly from the previous to the new balance, they are
+      the statement's payments and purchases, and a model total that differs is not used.
+    Returns the summary, the keys not used, and a note for each.
+    """
+    summary = dict(summary)
+    dropped: set[str] = set()
+    notes: list[str] = []
+    chart = processor.rate_chart_amounts(pages) if pages else set()
+    for key, value in summary.items():
+        if value is not None and abs(value) in chart:
+            summary[key] = None
+            dropped.add(key)
+            notes.append(
+                f"{abs(value):,.2f} is a balance in the interest rate chart, not the statement's "
+                f"{key.replace('_', ' ')}; it was not used. No action needed."
+            )
+    totals = processor.compute_totals(rows)
+    _, _, unclassified = processor.split_rows(rows)
+    proven = (
+        previous is not None
+        and printed is not None
+        and not unclassified
+        and all(row.amount is not None for row in rows)
+        and abs(processor.calculated_closing(previous, totals) - printed) < processor.CENT
+    )
+    if not proven:
+        return summary, dropped, notes
+    sides = (
+        (_CREDIT_SIDE, processor.expected_credits(summary), totals.total_credits, "payments"),
+        (_DEBIT_SIDE, processor.expected_debits(summary), totals.total_debits, "purchases"),
+    )
+    for keys, expected, actual, side in sides:
+        if expected is None or abs(expected - actual) < processor.CENT:
+            continue
+        shown = ", ".join(
+            f"{_LABEL[k]} {abs(v):,.2f}" for k in keys if (v := summary.get(k)) is not None
+        )
+        for key in keys:
+            if summary.get(key) is not None:
+                summary[key] = None
+                dropped.add(key)
+        notes.append(
+            f"The model read the {side} total as {shown}, but the transactions add up "
+            "exactly from the previous to the new balance, so they decide: "
+            f"{actual:,.2f}. No action needed."
+        )
+    return summary, dropped, notes
+
+
 def build_report(
     result: ExtractionResult,
     fields: Iterable[ExtractedField],
@@ -162,11 +234,17 @@ def build_report(
     previous = _header_amount(fields, "opening_balance")
     printed = _header_amount(fields, "closing_balance")
     pages = processor.split_pages(result.raw_text)
+    from_text = data.get("summary_from_text") or []
+    summary = _summary(data["summary"] or {}, from_text, warnings)
+    dropped: set[str] = set()
+    fitted: list[str] = []
+    if not set(from_text) & set(_SUMMARY_AMOUNTS):  # every total is the model's reading
+        summary, dropped, fitted = _fit_model_summary(summary, rows, previous, printed, pages)
     checks = processor.run_checks(
         rows,
         previous=previous,
         printed_closing=printed,
-        summary=_summary(data["summary"] or {}, data.get("summary_from_text") or [], warnings),
+        summary=summary,
         sections=data.get("section_totals") or [],
         text_rows=processor.count_rows(pages),
         rows_from_ocr=result.extraction_method == ExtractionMethod.VISION_OCR,
@@ -178,7 +256,7 @@ def build_report(
         for row in data.get("removed_rows") or []
     ]
     corrected = sum(1 for row in data.get("transactions") or [] if row.get("sign_corrected"))
-    notes: list[str] = []
+    notes: list[str] = list(fitted)
     if data.get("rows_from_text"):
         notes.append("Transactions were read straight from the PDF text, not by the model.")
     if result.extraction_method == ExtractionMethod.VISION_OCR:
@@ -218,6 +296,7 @@ def build_report(
     unverified = [
         (key, f"{label} {value} is not printed {source}; check it on the statement.")
         for key, label, value in _not_in_text(fields, _model_summary(data), pages)
+        if key not in dropped
     ]
     warnings += [message for _, message in unverified]
     # Every amount must also be in the document's own text (PDF text or OCR): a second,

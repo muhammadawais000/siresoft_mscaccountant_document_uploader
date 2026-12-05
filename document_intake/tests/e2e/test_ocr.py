@@ -11,7 +11,13 @@ from django.urls import reverse
 from document_intake.extraction import sources
 from document_intake.models import DocType, ExtractionMethod
 from document_intake.services.extraction import prepare_input, run_extraction
-from document_intake.tests.card_fixtures import SCOTIA_PAGES, SCOTIA_TEXT, PageProvider, page
+from document_intake.tests.card_fixtures import (
+    SCOTIA_PAGES,
+    SCOTIA_TEXT,
+    PageProvider,
+    page,
+    row,
+)
 from document_intake.tests.conftest import make_image
 from document_intake.tests.factories import DocumentFactory
 from document_intake.tests.fakes import RECEIPT, FakeProvider
@@ -244,3 +250,71 @@ def test_a_card_value_ocr_does_not_see_names_the_ocr_text(auth_client, user, fak
     flagged = [w for w in data["warnings"] if "212.34 is not printed" in w]
     assert flagged, data["warnings"]
     assert all("in the scan's OCR text" in w and "PDF" not in w for w in flagged)
+
+
+# A scan laid out like RBC's Avion Visa (invented names and amounts). OCR misses the
+# amounts of the shaded summary box; the model read the rate chart's balance as purchases
+# and the minimum payment as payments.
+RATE_CHART_SCAN = "\n".join(
+    [
+        "NORTHERN CARD CO VISA BUSINESS 1 OF 1",
+        "PREVIOUS STATEMENT BALANCE",
+        "DATE ACTIVITY DESCRIPTION AMOUNT ($)",
+        "APR07 APR07 PAYMENT - THANK YOU -$1,000.00",
+        "APR27 APR27 PURCHASE INTEREST 19.99% $25.00",
+        "NEW BALANCE $1,025.00",
+        "INTEREST RATE CHART",
+        "Description Rate (%) Remaining Balance** Expiry Date",
+        "Purchases & Fees 19.99 $975.00",
+        "Previous Statement Balance",
+        "Payments & credits",
+        "Purchases & debits",
+        "Interest",
+        "Fees",
+        "NEW BALANCE MINIMUM PAYMENT PAYMENT DUE DATE AMOUNT PAID",
+        "$1,025.00 $40.00 MAY 22, 2026 $",
+        "[More amounts read by OCR: $2,000.00 $0.00 ]",
+    ]
+)
+
+
+def _rate_chart_scan(user, fake_ocr):
+    model = page(
+        [
+            row("APR 07", "APR 07", "PAYMENT - THANK YOU", "-$1,000.00"),
+            row("APR 27", "APR 27", "PURCHASE INTEREST 19.99%", "$25.00"),
+        ],
+        institution="Northern Card Co",
+        previous_balance="$2,000.00",
+        new_balance="$1,025.00",
+        purchases_and_other_charges="$975.00",  # the rate chart's balance
+        net_purchases="$975.00",
+        payments="$40.00",  # the minimum payment
+        interest="$25.00",
+    )
+    fake_ocr([RATE_CHART_SCAN])
+    doc = DocumentFactory(
+        uploaded_by=user,
+        content=make_image(),
+        mime_type="image/png",
+        original_filename="statement.png",
+        doc_type=DocType.CREDIT_CARD_STATEMENT,
+    )
+    run_extraction(doc.id, PageProvider({1: model}))
+    return doc
+
+
+def test_a_rate_chart_balance_and_the_minimum_payment_are_not_totals(
+    auth_client, user, fake_ocr
+) -> None:
+    doc = _rate_chart_scan(user, fake_ocr)
+    data = auth_client.get(reverse("document_intake_api:document-result", args=[doc.id])).json()
+    summary = doc.latest_result().structured_data["summary"]
+    assert summary["purchases_and_other_charges"] is None  # dropped when it was read
+    assert summary["fees"] is None  # not the chart's rate 19.99
+    assert data["checks"]["closing_ok"] is True
+    assert data["checks"]["credits_ok"] is None  # 40.00 not used: the rows decide
+    assert data["checks"]["debits_ok"] is None
+    assert not any("add up to" in w for w in data["warnings"]), data["warnings"]
+    assert not any("975.00" in w or "40.00" in w for w in data["warnings"]), data["warnings"]
+    assert any("payments 40.00" in n and "1,000.00" in n for n in data["notes"]), data["notes"]

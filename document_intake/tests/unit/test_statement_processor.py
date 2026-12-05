@@ -493,3 +493,35 @@ def test_credit_limit_and_available_credit_are_stored_and_shown() -> None:
 )
 def test_minimum_payment_is_read(line) -> None:
     assert sp.read_summary([line]).get("minimum_payment") in ("$10.00", "$ 10.00", "10.00")
+
+
+# ------------------------------------------------------------ interest rate chart (RBC)
+
+
+def test_a_rate_chart_row_is_not_a_summary_value() -> None:
+    chart = ["Description Rate (%) Remaining Balance", "Purchases & Fees 19.99 $975.00"]
+    assert "fees" not in sp.read_summary(["\n".join(chart)])
+    assert sp.rate_chart_amounts(["\n".join(chart)]) == {Decimal("975.00")}
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "APR27 APR27 PURCHASE INTEREST 19.99% $25.00",  # a rate with "%": a transaction
+        "Interest 0.00 Limit $26,500.00",  # CIBC: 0.00 is the interest
+        "Fees 12.50 Available $9,000.00",  # a word between: two summary values
+    ],
+)
+def test_lines_that_are_not_rate_chart_rows(line) -> None:
+    assert sp.rate_chart_amounts([line]) == set()
+
+
+def test_a_chart_balance_printed_elsewhere_too_is_kept() -> None:
+    text = "Purchases & Fees 19.99 $975.00\nPurchases & debits $975.00"
+    assert sp.rate_chart_amounts([text]) == set()
+    assert sp.read_summary([text])["purchases_and_other_charges"] == "$975.00"
+
+
+def test_a_transaction_with_tax_columns_is_not_a_rate_chart_row() -> None:
+    assert sp.rate_chart_amounts(["12/04 12/08 SUPER SHOP 13.26 1.72 $14.98"]) == set()
+    assert sp.rate_chart_amounts(["Apr 7 Apr 8 SHOP 13.26 1.72 $14.98"]) == set()
