@@ -326,3 +326,69 @@ def test_digital_headings_are_matched_exactly() -> None:
     headings["date"] = ["Date"]
     assert bank_layout.heading_columns(line, headings) is None
     assert bank_layout.heading_columns(line, headings, fuzzy=True) is not None
+
+
+# A scan whose grey heading band OCR does not read (seen on a Scotiabank business account):
+# the vision model copies every page, and sometimes copies the lines under a row
+# ("602587600000 00001", "CHASE PAYMENTECH") as rows of their own.
+def test_lines_under_a_row_the_model_copies_separately_are_not_transactions(
+    user, monkeypatch
+) -> None:
+    ocr_reads(monkeypatch, tsv([_words("Harbour Bank statement of account", DATE_X)]))
+    page = model_page(
+        ("1229", "BALANCE FORWARD", None, None, "500.00"),
+        (None, "DEPOSIT", None, "922.68", None),
+        (None, "602587600000 00001", None, None, None),
+        (None, "CARD DEP CR", "", None, " "),
+        (None, "INSURANCE", "98.15", None, None),
+        (None, "NORTHSHORE BROKERS", None, None, None),
+        ("0102", "SERVICE CHARGE", "48.00", None, "1,276.53"),
+    )
+    result = run(user, scanned_pdf(1), BankPages({1: page}))
+
+    rows = result.structured_data["transactions"]
+    assert [row["description"] for row in rows] == [
+        "DEPOSIT 602587600000 00001 CARD DEP CR",
+        "INSURANCE NORTHSHORE BROKERS",
+        "SERVICE CHARGE",
+    ]
+    assert lines(result) == [
+        ("DEPOSIT 602587600000 00001 CARD DEP CR", None, Decimal("922.68")),
+        ("INSURANCE NORTHSHORE BROKERS", Decimal("98.15"), None),
+        ("SERVICE CHARGE", Decimal("48.00"), None),
+    ]
+    assert "rows_without_amount" not in str(result.structured_data["extraction"])
+
+
+def test_a_line_with_an_amount_the_model_wrote_unreadably_stays_a_row(user, monkeypatch) -> None:
+    ocr_reads(monkeypatch, tsv([_words("Harbour Bank statement of account", DATE_X)]))
+    page = model_page(
+        ("1229", "BALANCE FORWARD", None, None, "500.00"),
+        (None, "DEPOSIT", None, "922.68", None),
+        (None, "TRANSFER FROM", None, "1000;00", None),  # OCR-like misread: not text only
+        ("0102", "OVERDRAFT FEE", None, None, None),  # a date of its own: not text only
+    )
+    result = run(user, scanned_pdf(1), BankPages({1: page}))
+
+    rows = result.structured_data["transactions"]
+    assert [row["description"] for row in rows] == ["DEPOSIT", "TRANSFER FROM", "OVERDRAFT FEE"]
+    assert "rows_without_amount" in str(result.structured_data["extraction"])
+
+
+def test_a_text_line_without_a_row_before_it_on_the_page_is_kept_as_before(
+    user, monkeypatch
+) -> None:
+    ocr_reads(
+        monkeypatch,
+        tsv([_words("Harbour Bank statement of account", DATE_X)]),
+        tsv([_words("Harbour Bank statement of account", DATE_X)]),
+    )
+    first = model_page((None, "DEPOSIT", None, "922.68", "1,422.68"))
+    second = model_page(
+        ("0104", "BALANCE FORWARD", None, None, "1,422.68"),
+        (None, "PAYROLL CREDIT", None, None, None),  # after a balance line, not after a row
+    )
+    result = run(user, scanned_pdf(2), BankPages({1: first, 2: second}))
+
+    rows = result.structured_data["transactions"]
+    assert [row["description"] for row in rows] == ["DEPOSIT", "PAYROLL CREDIT"]

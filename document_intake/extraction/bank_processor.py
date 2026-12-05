@@ -662,13 +662,31 @@ def drop_copied_balances(rows: Sequence[BankRow], opening: Decimal | None) -> No
 # ------------------------------------------------------------------- model pages
 
 
+def _only_text(item: BankPrintedRow) -> bool:
+    """Nothing but a description: no date, amount or balance written at all (an amount the
+    model wrote but that cannot be read is not nothing)."""
+    return not any(
+        (value or "").strip() for value in (item.date, item.withdrawal, item.deposit, item.balance)
+    )
+
+
 def rows_from_pages(answers: Sequence[tuple[int, BankPage]]) -> ReadStatement:
-    """Rows and balance-only lines copied by the model, page by page."""
+    """Rows and balance-only lines copied by the model, page by page.
+
+    A line with only text, right after a row on the same page, is that row's description
+    going on ("602587600000 00001", "CHASE PAYMENTECH" under a Scotiabank deposit): the
+    model sometimes copies it as a row of its own, which would count as a transaction.
+    """
     rows: list[BankRow] = []
     anchors: list[Anchor] = []
     for number, page in answers:
+        last: BankRow | None = None  # the row the previous line copied, on this page
         for item in page.transactions:
             description = (item.description or "").strip()
+            if last is not None and description and _only_text(item):
+                last.description = f"{last.description} {description}".strip()
+                continue
+            last = None
             withdrawal, deposit = _printed(item.withdrawal), _printed(item.deposit)
             balance = _printed(item.balance)
             if withdrawal is None and deposit is None:
@@ -706,6 +724,7 @@ def rows_from_pages(answers: Sequence[tuple[int, BankPage]]) -> ReadStatement:
                 source="model",
             )
             rows.append(row)
+            last = row
     return ReadStatement(rows, anchors)
 
 
