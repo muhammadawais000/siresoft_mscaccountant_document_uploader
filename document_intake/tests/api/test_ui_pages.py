@@ -603,3 +603,19 @@ def test_activity_sentences(action, metadata, expected) -> None:
     entry = AuditLog(action=action, metadata=metadata)
     assert expected in describe(entry)
     assert actor_name(entry) == "System"
+
+
+def test_the_documents_list_shows_only_open_errors(ui_client, user) -> None:
+    errors = extracted(user, {**BANK_STATEMENT, "closing_balance": "4300.00"})  # one error
+    warnings = extracted(user, {**BANK_STATEMENT, "statement_period_end": None})  # one warning
+    html = ui_client.get(LIST).content.decode()
+
+    assert "Open errors" in html
+    assert "Open issues" not in html
+    cells = {
+        doc.pk: html.split(str(doc.pk), 1)[1].split('class="num">', 3)[2].split("</td>", 1)[0]
+        for doc in (errors, warnings)
+    }
+    assert "1 error" in cells[errors.pk]
+    assert "badge--err" in cells[errors.pk]
+    assert cells[warnings.pk].strip() == "—"

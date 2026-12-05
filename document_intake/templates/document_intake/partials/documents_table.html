@@ -25,7 +25,7 @@
           <th scope="col">Type</th>
           <th scope="col">Status</th>
           <th scope="col" class="num">Uploaded</th>
-          <th scope="col" class="num">Open issues</th>
+          <th scope="col" class="num">Open errors</th>
           <th scope="col"><span class="visually-hidden">Actions</span></th>
         </tr>
       </thead>
@@ -58,9 +58,10 @@
           <td><span class="badge badge--{{ doc.status|tone }}">{{ doc.get_status_display }}</span></td>
           <td class="num">{{ doc.created_at|date:"M j, Y, H:i" }}</td>
           <td class="num">
-            {% if doc.open_issues %}
-              <span class="badge badge--{% if doc.open_errors %}err{% else %}warn{% endif %}">
-                {{ doc.open_issues }}{% if doc.open_errors %} ({{ doc.open_errors }} error{{ doc.open_errors|pluralize }}){% endif %}
+            {# Errors only: warnings are listed on the review page. #}
+            {% if doc.open_errors %}
+              <span class="badge badge--err">
+                {{ doc.open_errors }} error{{ doc.open_errors|pluralize }}
               </span>
             {% else %}—{% endif %}
           </td>
