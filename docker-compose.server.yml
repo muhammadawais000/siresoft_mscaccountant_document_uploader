@@ -70,7 +70,12 @@ services:
 
   worker:
     <<: *app
-    command: celery -A config worker --loglevel=INFO --concurrency=1 --hostname=intake@%h
+    # Documents extracted at the same time (CELERY_CONCURRENCY in .env.server; one document
+    # never runs twice at once). Model calls still queue in Ollama unless its own
+    # OLLAMA_NUM_PARALLEL allows more.
+    command: >-
+      celery -A config worker --loglevel=INFO
+      --concurrency=${CELERY_CONCURRENCY:-4} --hostname=intake@%h
     # Let a running extraction finish on stop (acks_late re-queues it otherwise).
     stop_grace_period: 5m
 

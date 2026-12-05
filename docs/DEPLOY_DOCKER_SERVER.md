@@ -40,6 +40,16 @@ openssl rand -hex 16           # use as POSTGRES_PASSWORD
 vi .env.server                 # SERVER-IP -> the server's IP (hostname -I), keys above
 ```
 
+### Documents at the same time
+
+The worker extracts `CELERY_CONCURRENCY` documents at once (default 4; set it in
+`.env.server`). PDFs read by code and Tesseract OCR use the CPU cores in parallel. Model
+calls still wait in Ollama's queue unless Ollama's own `OLLAMA_NUM_PARALLEL` allows more,
+so keep `OLLAMA_TIMEOUT_SECONDS` at 900 when page images are read on the CPU. One document
+is never extracted twice at the same time (a PostgreSQL advisory lock). Set it to 1 to go
+back to one document at a time. A `docker-compose.override.yml` that sets the worker's
+`command` replaces this setting.
+
 ## 3. Start
 
 ```bash

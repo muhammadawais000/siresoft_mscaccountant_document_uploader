@@ -6,14 +6,17 @@ transactions; only the short status change and the final write are transactional
 
 from __future__ import annotations
 
+import hashlib
 import io
 import logging
 import time
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any
 
-from django.db import transaction
+from django.db import connection, transaction
 from django.db.models import Max
 
 from document_intake.conf import intake_settings
@@ -133,14 +136,46 @@ def _start(document_id: uuid.UUID | str) -> Document | None:
         return lifecycle.transition(document, DocumentStatus.PROCESSING, error_message="")
 
 
+@contextmanager
+def one_at_a_time(document_id: uuid.UUID | str) -> Iterator[None]:
+    """Never extract the same document in two worker processes at once.
+
+    With CELERY_CONCURRENCY above 1 the same document could otherwise run twice in
+    parallel: Reprocess clicked twice, or Redis handing a long task (a big scan read on the
+    CPU) to a second process after its visibility timeout. A PostgreSQL advisory lock makes
+    the second run wait; it then finds the document done and skips, exactly as with one
+    process. Other databases (tests on SQLite) run without the lock.
+    """
+    if connection.vendor != "postgresql":
+        yield
+        return
+    digest = hashlib.blake2b(str(document_id).encode(), digest_size=8).digest()
+    key = int.from_bytes(digest, "big", signed=True)
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT pg_advisory_lock(%s)", [key])
+    try:
+        yield
+    finally:
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT pg_advisory_unlock(%s)", [key])
+
+
 def run_extraction(
     document_id: uuid.UUID | str, provider: ExtractionProvider | None = None
 ) -> ExtractionResult | None:
     """Extract one document and store result version n+1. Idempotent.
 
     Returns None when the document is not in a runnable state (already done, approved,
-    rejected...), so a re-delivered task is harmless.
+    rejected...), so a re-delivered task is harmless. One document runs in one process at
+    a time (``one_at_a_time``).
     """
+    with one_at_a_time(document_id):
+        return _extract(document_id, provider)
+
+
+def _extract(
+    document_id: uuid.UUID | str, provider: ExtractionProvider | None
+) -> ExtractionResult | None:
     document = _start(document_id)
     if document is None:
         return None
