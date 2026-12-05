@@ -33,5 +33,6 @@ for _key in (
     "MAX_IMAGE_EDGE_PX",
     "OLLAMA_VISION_NUM_GPU",
     "CHAT_MODEL",
+    "OCR_PARALLEL_PAGES",
 ):
     DOCUMENT_INTAKE.pop(_key, None)

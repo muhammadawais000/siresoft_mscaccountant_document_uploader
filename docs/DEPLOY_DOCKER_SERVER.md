@@ -50,6 +50,11 @@ is never extracted twice at the same time (a PostgreSQL advisory lock). Set it t
 back to one document at a time. A `docker-compose.override.yml` that sets the worker's
 `command` replaces this setting.
 
+Within one scan, `INTAKE_OCR_PARALLEL_PAGES` (default 4) pages are read by Tesseract at
+once, each limited to one thread (`OMP_THREAD_LIMIT=1`). The text is exactly the same as
+page by page (checked on an 8-page scan). It only helps on a machine with many cores: on
+4 cores the time was the same. 4 documents x 4 pages = up to 16 Tesseract processes.
+
 ## 3. Start
 
 ```bash

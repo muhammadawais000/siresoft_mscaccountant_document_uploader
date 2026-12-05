@@ -44,7 +44,13 @@ def fake_ocr(tmp_path, settings):
             f"sys.exit({exit_code})\n"
         )
         script.chmod(script.stat().st_mode | stat.S_IEXEC)
-        settings.DOCUMENT_INTAKE = {**settings.DOCUMENT_INTAKE, "OCR_COMMAND": str(script)}
+        # This fake answers in the order it is called, so pages are read one at a time
+        # here; reading pages at once is tested in unit/test_ocr_parallel.py.
+        settings.DOCUMENT_INTAKE = {
+            **settings.DOCUMENT_INTAKE,
+            "OCR_COMMAND": str(script),
+            "OCR_PARALLEL_PAGES": 1,
+        }
 
     return install
 

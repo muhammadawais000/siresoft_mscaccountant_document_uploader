@@ -204,6 +204,8 @@ for _key, _var in (
     ("MAX_IMAGE_EDGE_PX", "INTAKE_MAX_IMAGE_EDGE_PX"),
     # 0: page images are read on the CPU (see document_intake/conf.py).
     ("OLLAMA_VISION_NUM_GPU", "OLLAMA_VISION_NUM_GPU"),
+    # Pages of one scan read by Tesseract at the same time (1: one after another).
+    ("OCR_PARALLEL_PAGES", "INTAKE_OCR_PARALLEL_PAGES"),
 ):
     if env.str(_var, default=""):
         DOCUMENT_INTAKE[_key] = env.int(_var)

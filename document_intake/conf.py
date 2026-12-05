@@ -125,6 +125,9 @@ DEFAULTS: dict[str, Any] = {
     # (BANK_ROWS_FROM_OCR) use mode 6 (one block: a row's amounts stay on one line).
     "OCR_DPI": 300,
     "OCR_POSITIONS_PAGE_MODE": 6,
+    # Pages of one scan read by Tesseract at the same time (each on its own CPU core). The
+    # text is the same as page by page; only the time changes. 1: one page at a time.
+    "OCR_PARALLEL_PAGES": 4,
     # A PDF page counts as having a usable text layer above this many characters.
     "MIN_TEXT_CHARS_PER_PAGE": 40,
     "DEFAULT_CURRENCY": "CAD",

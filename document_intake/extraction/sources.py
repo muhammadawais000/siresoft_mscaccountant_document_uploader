@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import io
 import logging
+import os
 import re
 import subprocess
-from collections.abc import Iterator
+from collections import deque
+from collections.abc import Callable, Iterable, Iterator
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Any
 
@@ -128,6 +131,48 @@ def read_pdf_chars(data: bytes) -> list[list[dict[str, Any]]]:
         raise ExtractionError("The PDF is encrypted or cannot be read.") from exc
 
 
+def each_page[T](read: Callable[[bytes], T], pngs: Iterable[bytes]) -> list[T]:
+    """``read`` of every page, in page order, OCR_PARALLEL_PAGES pages at a time.
+
+    Tesseract runs as its own process, so pages read in threads use several CPU cores at
+    once; the result of each page is the same as when read alone. Pages are still rendered
+    one at a time (pdfium is not thread-safe), in this thread, and at most twice as many
+    rendered pages as readers wait in memory. An error is raised as it would be without
+    threads, and the pages not started yet are dropped. 1: one page after another, as before.
+    """
+    workers = max(1, int(intake_settings.OCR_PARALLEL_PAGES or 1))
+    if workers == 1:
+        return [read(png) for png in pngs]
+    results: list[T] = []
+    pending: deque[Future[T]] = deque()
+    with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="ocr") as pool:
+        try:
+            for png in pngs:
+                pending.append(pool.submit(read, png))
+                if len(pending) >= workers * 2:
+                    results.append(pending.popleft().result())
+            while pending:
+                results.append(pending.popleft().result())
+        except BaseException:
+            for future in pending:
+                future.cancel()
+            raise
+    return results
+
+
+def _ocr_env() -> dict[str, str] | None:
+    """Tesseract's environment: with pages read at once, one thread each.
+
+    Tesseract also spreads one page over all cores (OpenMP); several at once then crowd
+    each other. Tesseract's own advice is OMP_THREAD_LIMIT=1 for this: on an 8-page scan
+    (4 cores) OCR took 45 s instead of 65 s, with the same text. A limit already set in the
+    environment is kept. One page at a time: Tesseract runs as before.
+    """
+    if int(intake_settings.OCR_PARALLEL_PAGES or 1) <= 1:
+        return None
+    return {**os.environ, "OMP_THREAD_LIMIT": os.environ.get("OMP_THREAD_LIMIT", "1")}
+
+
 def ocr_page(png: bytes, mode: int | None = None) -> str:
     """Text of one page image, read by Tesseract in page segmentation ``mode`` (default
     OCR_PAGE_MODE). Raises OSError / SubprocessError."""
@@ -146,6 +191,7 @@ def ocr_page(png: bytes, mode: int | None = None) -> str:
         capture_output=True,
         timeout=float(intake_settings.OCR_TIMEOUT_SECONDS),
         check=True,
+        env=_ocr_env(),
     )
     return done.stdout.decode("utf-8", errors="replace")
 
@@ -166,17 +212,19 @@ def ocr_pdf_words(data: bytes) -> list[list[dict[str, Any]]]:
         str(intake_settings.OCR_POSITIONS_PAGE_MODE),
         "tsv",
     ]
-    pages = []
-    for png in _pdf_pngs(data, dpi):
+
+    def read(png: bytes) -> list[dict[str, Any]]:
         done = subprocess.run(  # noqa: S603 - fixed argument list from settings, no shell
             command,
             input=png,
             capture_output=True,
             timeout=float(intake_settings.OCR_TIMEOUT_SECONDS),
             check=True,
+            env=_ocr_env(),
         )
-        pages.append(ocr_layout.words_from_tsv(done.stdout.decode("utf-8", "replace"), dpi))
-    return pages
+        return ocr_layout.words_from_tsv(done.stdout.decode("utf-8", "replace"), dpi)
+
+    return each_page(read, _pdf_pngs(data, dpi))
 
 
 def _pdf_pngs(data: bytes, dpi: int) -> Iterator[bytes]:
@@ -228,10 +276,8 @@ def ocr_pdf_text(data: bytes) -> str:
 
 
 def _ocr_text(pngs: Iterator[bytes]) -> str:
-    pages = []
     try:
-        for png in pngs:
-            pages.append(_read_page(png))
+        pages = each_page(_read_page, pngs)
     except (OSError, subprocess.SubprocessError) as exc:
         logger.warning("OCR skipped", extra={"error": type(exc).__name__})
         return ""
