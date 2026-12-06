@@ -128,6 +128,20 @@ DEFAULTS: dict[str, Any] = {
     # Pages of one scan read by Tesseract at the same time (each on its own CPU core). The
     # text is the same as page by page; only the time changes. 1: one page at a time.
     "OCR_PARALLEL_PAGES": 4,
+    # Which OCR reads scans: "tesseract" (the default, as before) or "paddle" (PaddleOCR,
+    # an optional install: the "paddle" extra, see docs/PADDLE_OCR.md). Whatever is chosen,
+    # the reading is used the same way: words with positions for the column reader, text
+    # for the checks. When PaddleOCR is chosen but cannot load, Tesseract is used.
+    "OCR_ENGINE": "tesseract",
+    # PaddleOCR: recognition language, and CPU threads per worker process (each Celery
+    # process loads its own copy; pages are read one at a time inside a process).
+    "PADDLE_OCR_LANG": "en",
+    "PADDLE_OCR_CPU_THREADS": 8,
+    # oneDNN (MKL-DNN) speeds Paddle up on Intel CPUs, but some Paddle 3 builds fail with it
+    # ("ConvertPirAttribute2RuntimeAttribute not support"). Off unless turned on.
+    "PADDLE_OCR_MKLDNN": False,
+    # Lines PaddleOCR is less sure of than this (0 to 1) are left out, as Tesseract's are.
+    "PADDLE_OCR_MIN_SCORE": 0.3,
     # A PDF page counts as having a usable text layer above this many characters.
     "MIN_TEXT_CHARS_PER_PAGE": 40,
     "DEFAULT_CURRENCY": "CAD",

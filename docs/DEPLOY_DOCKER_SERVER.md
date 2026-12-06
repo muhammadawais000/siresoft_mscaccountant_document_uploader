@@ -55,6 +55,11 @@ once, each limited to one thread (`OMP_THREAD_LIMIT=1`). The text is exactly the
 page by page (checked on an 8-page scan). It only helps on a machine with many cores: on
 4 cores the time was the same. 4 documents x 4 pages = up to 16 Tesseract processes.
 
+### PaddleOCR instead of Tesseract (optional)
+
+`INSTALL_PADDLE=true` and `INTAKE_OCR_ENGINE=paddle` in `.env.server`, then build again.
+See [PADDLE_OCR.md](PADDLE_OCR.md). Without these two lines nothing changes.
+
 ## 3. Start
 
 ```bash

@@ -19,15 +19,32 @@ COPY --from=ghcr.io/astral-sh/uv:0.12.5 /uv /usr/local/bin/uv
 
 WORKDIR /app
 ARG INSTALL_DEV=false
+# PaddleOCR (INTAKE_OCR_ENGINE=paddle): about 1.2 GB more, plus its model files. Off by
+# default; the image is then exactly as before.
+ARG INSTALL_PADDLE=false
+# Where PaddleOCR keeps its model files (downloaded below, once, while building).
+ENV PADDLE_PDX_CACHE_HOME=/opt/paddlex \
+    PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK=True
 COPY pyproject.toml uv.lock ./
-RUN if [ "$INSTALL_DEV" = "true" ]; then uv sync --frozen; else uv sync --frozen --no-dev; fi
+RUN extras=""; \
+    if [ "$INSTALL_PADDLE" = "true" ]; then \
+        extras="--extra paddle"; \
+        apt-get update && apt-get install -y --no-install-recommends libgl1 libglib2.0-0 libgomp1 \
+        && rm -rf /var/lib/apt/lists/*; \
+    fi; \
+    if [ "$INSTALL_DEV" = "true" ]; then uv sync --frozen $extras; else uv sync --frozen --no-dev $extras; fi
 
 COPY . .
 
 RUN groupadd --system app && useradd --system --gid app --home /app app \
-    && mkdir -p /app/private_media /app/staticfiles \
-    && chown -R app:app /app/private_media /app/staticfiles
+    && mkdir -p /app/private_media /app/staticfiles /opt/paddlex \
+    && chown -R app:app /app/private_media /app/staticfiles /opt/paddlex
 USER app
+
+# Download PaddleOCR's model files now, so the server never fetches them while working.
+RUN if [ "$INSTALL_PADDLE" = "true" ]; then \
+        python -c "from paddleocr import PaddleOCR; PaddleOCR(lang='en', use_doc_orientation_classify=False, use_doc_unwarping=False, use_textline_orientation=False, device='cpu', enable_mkldnn=False)"; \
+    fi
 
 EXPOSE 8000
 CMD ["gunicorn", "config.wsgi:application", "--bind", "0.0.0.0:8000", "--workers", "3"]

@@ -19,7 +19,7 @@ from PIL import Image, ImageOps
 
 from document_intake.conf import intake_settings
 from document_intake.exceptions import DocumentTooLarge, ExtractionError
-from document_intake.extraction import ocr_layout
+from document_intake.extraction import ocr_layout, paddle_ocr
 
 # Redaction masks ("xxxxxxxx", "*****") are text, but they say nothing about the document.
 logger = logging.getLogger(__name__)
@@ -197,10 +197,11 @@ def ocr_page(png: bytes, mode: int | None = None) -> str:
 
 
 def ocr_pdf_words(data: bytes) -> list[list[dict[str, Any]]]:
-    """Every page of a scanned PDF read by Tesseract, as words with their position in
-    points (``ocr_layout``), for the column reader. Pages are rendered at OCR_DPI, sharper
-    than the images sent to the vision model. Raises OSError / SubprocessError when
-    Tesseract cannot run, ExtractionError for an unreadable PDF."""
+    """Every page of a scanned PDF read by OCR (Tesseract, or PaddleOCR when chosen and
+    it loads), as words with their position in points (``ocr_layout``), for the column
+    reader. Pages are rendered at OCR_DPI, sharper than the images sent to the vision
+    model. Raises OSError / SubprocessError when Tesseract cannot run, ExtractionError for
+    an unreadable PDF."""
     dpi = int(intake_settings.OCR_DPI)
     command = [
         str(intake_settings.OCR_COMMAND),
@@ -212,6 +213,12 @@ def ocr_pdf_words(data: bytes) -> list[list[dict[str, Any]]]:
         str(intake_settings.OCR_POSITIONS_PAGE_MODE),
         "tsv",
     ]
+
+    if paddle_ocr.chosen():
+        try:
+            return [paddle_ocr.page_words(png, dpi) for png in _pdf_pngs(data, dpi)]
+        except paddle_ocr.Unavailable:
+            pass  # read again by Tesseract, as without PaddleOCR
 
     def read(png: bytes) -> list[dict[str, Any]]:
         done = subprocess.run(  # noqa: S603 - fixed argument list from settings, no shell
@@ -276,11 +283,24 @@ def ocr_pdf_text(data: bytes) -> str:
 
 
 def _ocr_text(pngs: Iterator[bytes]) -> str:
+    if paddle_ocr.chosen():
+        images = list(pngs)
+        pngs = iter(images)
+        try:
+            return _joined(
+                [paddle_ocr.page_text(png, int(intake_settings.OCR_DPI)) for png in images]
+            )
+        except paddle_ocr.Unavailable:
+            pass  # read again by Tesseract, as without PaddleOCR
     try:
         pages = each_page(_read_page, pngs)
     except (OSError, subprocess.SubprocessError) as exc:
         logger.warning("OCR skipped", extra={"error": type(exc).__name__})
         return ""
+    return _joined(pages)
+
+
+def _joined(pages: list[str]) -> str:
     if not any(readable_chars(page) for page in pages):
         return ""
     return "\n\n".join(f"--- Page {i} ---\n{page}" for i, page in enumerate(pages, 1))

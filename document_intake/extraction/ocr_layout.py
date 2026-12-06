@@ -1,4 +1,4 @@
-"""Words and their positions from Tesseract's TSV output, for the column reader.
+"""Words and their positions from OCR (Tesseract or PaddleOCR), for the column reader.
 
 A scanned statement has no text layer, so ``bank_layout`` cannot use pdfplumber's
 characters. Tesseract gives every word with its box; this module turns them into the same
@@ -14,6 +14,7 @@ from __future__ import annotations
 import csv
 import io
 import re
+from collections.abc import Iterable, Sequence
 from typing import Any
 
 # An amount OCR read with a comma for the decimal point ("70,00", "1,234,56-"): the dot is
@@ -46,6 +47,34 @@ def words_from_tsv(tsv: str, dpi: float) -> list[dict[str, Any]]:
                 "bottom": (top + height) * scale,
             }
         )
+    return _one_top_per_line(found)
+
+
+def words_from_lines(
+    lines: Iterable[tuple[str, float, Sequence[float]]], dpi: float, min_score: float = 0.0
+) -> list[dict[str, Any]]:
+    """Words of one page from PaddleOCR's text lines: (text, score 0..1, box in pixels as
+    x0, y0, x1, y1). PaddleOCR gives a box per line or phrase, not per word, so each word
+    gets its share of the box by its place in the text (a statement's columns are far
+    apart: PaddleOCR gives them boxes of their own). Same shape as ``words_from_tsv``."""
+    scale = 72 / dpi
+    found: list[dict[str, Any]] = []
+    for text, score, box in lines:
+        text = (text or "").strip()
+        if not text or score < min_score or len(box) != 4:
+            continue
+        left, top, right, bottom = (float(value) for value in box)
+        width = (right - left) / len(text)
+        for match in re.finditer(r"\S+", text):
+            found.append(
+                {
+                    "text": _DECIMAL_COMMA.sub(r"\1.\2", match.group()),
+                    "x0": (left + match.start() * width) * scale,
+                    "x1": (left + match.end() * width) * scale,
+                    "top": top * scale,
+                    "bottom": bottom * scale,
+                }
+            )
     return _one_top_per_line(found)
 
 

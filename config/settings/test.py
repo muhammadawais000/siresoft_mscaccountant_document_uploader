@@ -34,5 +34,9 @@ for _key in (
     "OLLAMA_VISION_NUM_GPU",
     "CHAT_MODEL",
     "OCR_PARALLEL_PAGES",
+    "OCR_ENGINE",
+    "PADDLE_OCR_LANG",
+    "PADDLE_OCR_CPU_THREADS",
+    "PADDLE_OCR_MKLDNN",
 ):
     DOCUMENT_INTAKE.pop(_key, None)

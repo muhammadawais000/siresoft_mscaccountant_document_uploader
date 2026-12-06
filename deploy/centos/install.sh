@@ -65,8 +65,23 @@ as_app() {
         bash -c "set -a; source '$ENV_FILE'; set +a; cd '$APP_DIR'; $*"
 }
 
+# PaddleOCR (optional): INSTALL_PADDLE=true in the environment file.
+PADDLE=false
+grep -Eq '^[[:space:]]*INSTALL_PADDLE=("|'"'"')?true' "$ENV_FILE" && PADDLE=true
+if [[ $PADDLE == true ]]; then
+    say "PaddleOCR system libraries"
+    dnf install -y mesa-libGL glib2 libgomp >/dev/null
+    install -d -o "$APP_USER" -g "$APP_USER" -m 750 "$DATA_DIR/paddlex"
+fi
+
 say "Python dependencies"
-as_app "'$UV' sync --frozen --no-dev --python 3.12"
+if [[ $PADDLE == true ]]; then
+    as_app "'$UV' sync --frozen --no-dev --python 3.12 --extra paddle"
+    say "PaddleOCR model files (downloaded once)"
+    as_app "PADDLE_PDX_CACHE_HOME=\${PADDLE_PDX_CACHE_HOME:-$DATA_DIR/paddlex} python -c \"from paddleocr import PaddleOCR; PaddleOCR(lang='en', use_doc_orientation_classify=False, use_doc_unwarping=False, use_textline_orientation=False, device='cpu', enable_mkldnn=False)\""
+else
+    as_app "'$UV' sync --frozen --no-dev --python 3.12"
+fi
 
 say "Checks, database migrations, static files"
 as_app "python manage.py check --deploy --fail-level ERROR"

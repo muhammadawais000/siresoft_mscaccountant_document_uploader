@@ -1,0 +1,83 @@
+# PaddleOCR for scans (optional)
+
+Scans and photos are read by Tesseract unless PaddleOCR is turned on. PaddleOCR
+(PP-OCR, Apache 2.0) usually reads statement tables better: shaded headings, small
+decimal points, numbers next to column lines. It runs on the server's CPU. No document
+leaves the server: only the model files are downloaded, once, when it is installed.
+
+What it changes: only who reads the scan. Its words go to the same column reader and the
+same checks as Tesseract's (`extraction/ocr_layout.py`, `bank_layout.py`). The vision
+model, the balance checks and the review page are unchanged.
+
+## Turn it on (Docker)
+
+In `.env.server`:
+
+```
+INSTALL_PADDLE=true
+INTAKE_OCR_ENGINE=paddle
+# INTAKE_PADDLE_OCR_CPU_THREADS=8
+```
+
+Then build and restart. The image grows by about 1.2 GB plus the model files, which are
+downloaded during the build (the server needs internet access for that build only).
+
+Check that it loaded: the worker log shows `PaddleOCR loaded` at the first scan. If it
+shows `PaddleOCR not available, using Tesseract`, the scan was read by Tesseract as before.
+
+## Turn it on (CentOS, systemd)
+
+In `/etc/msc-intake/intake.env`:
+
+```
+INSTALL_PADDLE=true
+INTAKE_OCR_ENGINE=paddle
+PADDLE_PDX_CACHE_HOME=/var/lib/msc-intake/paddlex
+```
+
+Then `sudo deploy/centos/install.sh`. It installs the "paddle" extra and the system
+libraries (mesa-libGL, glib2, libgomp), and downloads the model files into
+`PADDLE_PDX_CACHE_HOME`. That folder must be writable by the service (the worker runs
+with `ProtectSystem=strict`; `/var/lib/msc-intake` is its writable folder).
+
+## Turn it off
+
+Remove `INTAKE_OCR_ENGINE=paddle` (or set it to `tesseract`) and restart. Tesseract
+reads scans again; nothing else changes. `INSTALL_PADDLE` can stay: unused, it only
+takes disk space.
+
+## Settings
+
+| Setting (env) | Default | Meaning |
+|---|---|---|
+| `INTAKE_OCR_ENGINE` | `tesseract` | `paddle` to read scans with PaddleOCR |
+| `INTAKE_PADDLE_OCR_CPU_THREADS` | 8 | CPU threads per Celery process |
+| `INTAKE_PADDLE_OCR_LANG` | `en` | recognition language |
+| `INTAKE_PADDLE_OCR_MKLDNN` | false | oneDNN speed-up for Intel CPUs (see below) |
+
+`PADDLE_OCR_MIN_SCORE` (0.3, in `DOCUMENT_INTAKE`): lines PaddleOCR is less sure of are
+left out, as Tesseract leaves out words it could not read.
+
+**CPU use.** Each Celery process (`CELERY_CONCURRENCY`, default 4) loads its own
+PaddleOCR (roughly 0.5 to 1 GB of RAM each) and reads one page at a time with
+`INTAKE_PADDLE_OCR_CPU_THREADS` threads. 4 processes x 8 threads = 32 cores. On a server
+with 88 cores, 16 threads each is worth trying. `INTAKE_OCR_PARALLEL_PAGES` applies to
+Tesseract only.
+
+**oneDNN.** Off by default: with some Paddle 3 builds on the CPU it fails with
+`ConvertPirAttribute2RuntimeAttribute not support`. Turn it on only after a test scan
+works with it; it can make Paddle noticeably faster on Intel CPUs.
+
+## When PaddleOCR cannot run
+
+Not installed, a missing system library, model files that cannot be found or a page
+it fails on: that document is read by Tesseract instead, and the log says so (error type
+only, never document content). Choosing PaddleOCR never stops a document from being read.
+After one failure to load, a worker process does not try again until it restarts.
+
+## How it is tested
+
+The tests (`tests/unit/test_paddle_ocr.py`) use a fake engine that answers like
+`PaddleOCR.predict` (`rec_texts`, `rec_scores`, `rec_boxes`). Whether PaddleOCR reads a
+given bank's scans better than Tesseract can only be seen on the server: compare the
+review page of the same scan with `INTAKE_OCR_ENGINE` set to `tesseract` and to `paddle`.

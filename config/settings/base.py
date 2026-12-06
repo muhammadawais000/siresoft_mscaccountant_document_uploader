@@ -206,9 +206,20 @@ for _key, _var in (
     ("OLLAMA_VISION_NUM_GPU", "OLLAMA_VISION_NUM_GPU"),
     # Pages of one scan read by Tesseract at the same time (1: one after another).
     ("OCR_PARALLEL_PAGES", "INTAKE_OCR_PARALLEL_PAGES"),
+    # PaddleOCR threads per worker process (INTAKE_OCR_ENGINE=paddle).
+    ("PADDLE_OCR_CPU_THREADS", "INTAKE_PADDLE_OCR_CPU_THREADS"),
 ):
     if env.str(_var, default=""):
         DOCUMENT_INTAKE[_key] = env.int(_var)
+# The OCR that reads scans: "tesseract" (default) or "paddle" (needs the "paddle" extra).
+for _key, _var in (
+    ("OCR_ENGINE", "INTAKE_OCR_ENGINE"),
+    ("PADDLE_OCR_LANG", "INTAKE_PADDLE_OCR_LANG"),
+):
+    if env.str(_var, default=""):
+        DOCUMENT_INTAKE[_key] = env.str(_var)
+if env.str("INTAKE_PADDLE_OCR_MKLDNN", default=""):
+    DOCUMENT_INTAKE["PADDLE_OCR_MKLDNN"] = env.bool("INTAKE_PADDLE_OCR_MKLDNN")
 # "Ask about documents": its own model (it needs tool calling). Empty: OLLAMA_TEXT_MODEL.
 if env.str("OLLAMA_CHAT_MODEL", default=""):
     DOCUMENT_INTAKE["CHAT_MODEL"] = env.str("OLLAMA_CHAT_MODEL")

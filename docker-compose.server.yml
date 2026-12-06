@@ -9,7 +9,11 @@
 name: msc-intake-server
 
 x-app: &app
-  build: .
+  build:
+    context: .
+    args:
+      # true (in .env.server): PaddleOCR in the image; then also INTAKE_OCR_ENGINE=paddle.
+      INSTALL_PADDLE: ${INSTALL_PADDLE:-false}
   image: msc-intake:latest
   restart: unless-stopped
   env_file: .env.server
