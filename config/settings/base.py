@@ -208,6 +208,8 @@ for _key, _var in (
     ("OCR_PARALLEL_PAGES", "INTAKE_OCR_PARALLEL_PAGES"),
     # PaddleOCR threads per worker process (INTAKE_OCR_ENGINE=paddle).
     ("PADDLE_OCR_CPU_THREADS", "INTAKE_PADDLE_OCR_CPU_THREADS"),
+    # Same-value entries of other documents are compared within +/- this many days.
+    ("SAME_VALUE_DATE_WINDOW_DAYS", "INTAKE_SAME_VALUE_DATE_WINDOW_DAYS"),
 ):
     if env.str(_var, default=""):
         DOCUMENT_INTAKE[_key] = env.int(_var)
@@ -220,6 +222,14 @@ for _key, _var in (
         DOCUMENT_INTAKE[_key] = env.str(_var)
 if env.str("INTAKE_PADDLE_OCR_MKLDNN", default=""):
     DOCUMENT_INTAKE["PADDLE_OCR_MKLDNN"] = env.bool("INTAKE_PADDLE_OCR_MKLDNN")
+# Same-value entries (specification, section 8): the rule on or off, and whether one money
+# out and one money in of the same amount are also asked about.
+for _key, _var in (
+    ("SAME_VALUE_CHECK", "INTAKE_SAME_VALUE_CHECK"),
+    ("SAME_VALUE_OPPOSITE_SIDES", "INTAKE_SAME_VALUE_OPPOSITE_SIDES"),
+):
+    if env.str(_var, default=""):
+        DOCUMENT_INTAKE[_key] = env.bool(_var)
 # "Ask about documents": its own model (it needs tool calling). Empty: OLLAMA_TEXT_MODEL.
 if env.str("OLLAMA_CHAT_MODEL", default=""):
     DOCUMENT_INTAKE["CHAT_MODEL"] = env.str("OLLAMA_CHAT_MODEL")

@@ -53,3 +53,4 @@ class AuditAction(models.TextChoices):
     DOWNLOAD = "download", "Download"
     EXPORT = "export", "Export"
     DELETE = "delete", "Soft delete"
+    SAME_VALUE = "same_value", "Same-value decision"

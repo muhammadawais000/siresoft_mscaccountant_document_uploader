@@ -6,6 +6,7 @@ from typing import Any
 
 from django.db.models import Prefetch, QuerySet
 from django.http import FileResponse, HttpResponse
+from django.shortcuts import get_object_or_404
 from django.utils.http import content_disposition_header
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import (
@@ -31,6 +32,7 @@ from document_intake.models import (
     Document,
     ExtractedLine,
     ExtractionResult,
+    SameValueDecision,
 )
 from document_intake.services import (
     access,
@@ -40,6 +42,7 @@ from document_intake.services import (
     lifecycle,
     query,
     review,
+    same_value,
     upload,
 )
 
@@ -60,6 +63,7 @@ from .serializers import (
     MarkDuplicateSerializer,
     PagesSerializer,
     RejectSerializer,
+    SameValueDecideSerializer,
 )
 from .throttles import ChatRateThrottle, UploadRateThrottle
 
@@ -77,6 +81,7 @@ REVIEW_ACTIONS = frozenset(
         "resume_review",
         "mark_duplicate",
         "export_csv",
+        "decide_same_value",
     }
 )
 
@@ -223,6 +228,7 @@ class DocumentViewSet(
             doc_type=data["doc_type"],
             owner_reference=data["owner_reference"],
             request_reference=data["request_reference"],
+            company_name=data["company_name"],
         )
         return Response(DocumentSerializer(document).data, status=status.HTTP_201_CREATED)
 
@@ -305,6 +311,31 @@ class DocumentViewSet(
         review.set_issue_resolved(
             document, issue_id, payload.validated_data["resolved"], request.user
         )
+        return self._result_response(document)
+
+    @extend_schema(request=SameValueDecideSerializer, responses=ExtractionResultSerializer)
+    @action(
+        detail=True,
+        methods=["post"],
+        url_path=rf"same-value/(?P<decision_id>{UUID_PATTERN})",
+        url_name="same-value",
+    )
+    def decide_same_value(
+        self, request: Request, pk: str | None = None, decision_id: str = ""
+    ) -> Response:
+        """Answer a same-value question: keep_a, keep_b, keep_both, keep_selected (with
+        ``keep``: the entry keys to keep) or review_later."""
+        document = self.get_object()
+        decision = get_object_or_404(SameValueDecision, pk=decision_id, document=document)
+        payload = SameValueDecideSerializer(data=request.data)
+        payload.is_valid(raise_exception=True)
+        same_value.decide(
+            decision,
+            request.user,
+            payload.validated_data["choice"],
+            keep=payload.validated_data.get("keep") or [],
+        )
+        document.refresh_from_db()
         return self._result_response(document)
 
     # ----------------------------------------------------------------- actions
@@ -460,9 +491,13 @@ class DocumentViewSet(
     )
     @action(detail=True, methods=["get"], url_path=r"export\.csv", url_name="export-csv")
     def export_csv(self, request: Request, pk: str | None = None) -> HttpResponse:
-        """Approved data as CSV. The first export moves the document to ``exported``."""
-        filename, content = export.export_csv(self.get_object(), request.user)
-        response = HttpResponse(content, content_type="text/csv; charset=utf-8")
+        """Approved data as CSV. The first export moves the document to ``exported``.
+        ``?layout=``: records, records_json, bank3 or bank4 (section 10); default CSV
+        without it."""
+        layout = request.query_params.get("layout", "default") or "default"
+        filename, content = export.export_csv(self.get_object(), request.user, layout)
+        kind = "application/json" if filename.endswith(".json") else "text/csv"
+        response = HttpResponse(content, content_type=f"{kind}; charset=utf-8")
         response["Content-Disposition"] = content_disposition_header(True, filename) or ""
         response["Cache-Control"] = "private, no-store"
         return response

@@ -16,7 +16,7 @@ from typing import Any
 
 from document_intake.validators.types import FieldInput, LineInput, Sev
 
-from .schemas import AMOUNT_KEYS, DATE_KEYS, family, header_fields
+from .schemas import AMOUNT_KEYS, DATE_KEYS, SALES_INVOICE, SUPPLIER_BILL, family, header_fields
 
 CENT = Decimal("0.01")
 _CURRENCY_TOKENS = re.compile(r"(?i)\b(CAD|USD|C\$|US\$)\b|\$")
@@ -71,6 +71,33 @@ def parse_money(value: Any) -> Decimal | None:
         raise ParseError("more than 2 decimal places")
     amount = amount.quantize(CENT)
     return -amount if negative else amount
+
+
+UNIT = Decimal("0.0001")
+
+
+def parse_quantity(value: Any) -> Decimal | None:
+    """A quantity or unit price: like an amount, but up to 4 decimal places (litres of
+    fuel, 1.459 a litre). Raises ParseError for anything else; never silently rounded."""
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        raise ParseError("not a number")
+    if isinstance(value, int):
+        return Decimal(value).quantize(UNIT)
+    if isinstance(value, float):
+        raise ParseError("number was not returned as a decimal string")
+    text = _CURRENCY_TOKENS.sub("", str(value)).replace(" ", "").strip()
+    if not text:
+        return None
+    if _THOUSANDS.match(text):
+        text = text.replace(",", "")
+    if not _PLAIN_NUMBER.match(text):
+        raise ParseError("unreadable number")
+    number = Decimal(text)
+    if number != number.quantize(UNIT):
+        raise ParseError("more than 4 decimal places")
+    return number.quantize(UNIT)
 
 
 def parse_iso_date(value: Any) -> date | None:
@@ -176,6 +203,20 @@ class HeaderValue:
         return FieldInput(key, self.value, self.parsed, self.problem, self.warning)
 
 
+def _direction(value: str) -> str | None:
+    """supplier_bill or sales_invoice, from the stored value or a reviewer's words."""
+    text = re.sub(r"[^a-z]+", " ", value.lower()).strip()
+    if text in ("supplier bill", "bill", "purchase", "supplier", "we owe") or text.startswith(
+        "supplier bill"
+    ):
+        return SUPPLIER_BILL
+    if text in ("sales invoice", "sale", "sales", "customer", "owed to us") or text.startswith(
+        "sales invoice"
+    ):
+        return SALES_INVOICE
+    return None
+
+
 def parse_header(key: str, raw: Any, default_currency: str) -> HeaderValue:
     """Parse one header value from the model or from a reviewer's edit."""
     value = "" if raw is None else str(raw).strip()
@@ -194,6 +235,12 @@ def parse_header(key: str, raw: Any, default_currency: str) -> HeaderValue:
 
     if not value:
         return HeaderValue("", "", None)
+
+    if key == "direction":
+        chosen = _direction(value)
+        if chosen is None:
+            return HeaderValue(value, "", None, problem="choose supplier bill or sales invoice")
+        return HeaderValue(value, chosen, chosen)
 
     if key == "account_last4":
         digits = re.sub(r"\D", "", value)
@@ -253,6 +300,9 @@ class LineRow:
     card_last4: str = ""
     page: int | None = None
     pre_tax: Decimal | None = None
+    # Receipt and invoice items only.
+    quantity: Decimal | None = None
+    unit_price: Decimal | None = None
     problems: list[tuple[Sev, str]] = field(default_factory=list)
 
     def as_input(self) -> LineInput:
@@ -266,6 +316,8 @@ class LineRow:
             balance=self.balance,
             tax=self.tax,
             posting_date=self.posting_date,
+            quantity=self.quantity,
+            unit_price=self.unit_price,
             problems=tuple(self.problems),
         )
 
@@ -441,6 +493,11 @@ def _item_line(line_no: int, item: dict[str, Any]) -> LineRow:
     line.amount = _money_into(line, item, "amount")
     line.tax = _money_into(line, item, "tax")
     unreadable = bool(line.problems)
+    for key, label in (("quantity", "Quantity"), ("unit_price", "Unit price")):
+        try:
+            setattr(line, key, parse_quantity(item.get(key)))
+        except ParseError as exc:  # a warning: the line total is what is posted
+            line.problems.append((Sev.WARNING, f"{label}: {exc}."))
     for severity, message in item_line_problems(line):
         if unreadable and message == "Amount is missing.":
             continue

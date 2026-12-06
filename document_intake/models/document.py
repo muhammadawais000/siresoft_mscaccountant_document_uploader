@@ -61,6 +61,13 @@ class Document(SoftDeleteModel):
         help_text="Host portal document-request (or period) reference, if any.",
     )
 
+    company_name = models.CharField(
+        max_length=255,
+        blank=True,
+        default="",
+        help_text="The client company's own name: tells a supplier bill from a sales invoice.",
+    )
+
     original_filename = models.CharField(max_length=255)
     file = models.FileField(storage=intake_storage, upload_to=document_upload_to, max_length=255)
     mime_type = models.CharField(max_length=100)

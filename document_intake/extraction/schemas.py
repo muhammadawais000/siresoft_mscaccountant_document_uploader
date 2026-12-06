@@ -38,16 +38,26 @@ def _obj(properties: dict[str, Any]) -> dict[str, Any]:
 RECEIPT_INVOICE_SCHEMA = _obj(
     {
         "vendor_name": _NULLABLE_STR,
+        "vendor_tax_id": _NULLABLE_STR,
+        "buyer_name": _NULLABLE_STR,
         "invoice_number": _NULLABLE_STR,
         "invoice_date": _DATE,
         "due_date": _DATE,
+        "po_number": _NULLABLE_STR,
+        "terms": _NULLABLE_STR,
         "currency": _CURRENCY,
         "subtotal": _AMOUNT,
+        "discount": _AMOUNT,
         "gst": _AMOUNT,
         "hst": _AMOUNT,
         "pst": _AMOUNT,
+        "tip": _AMOUNT,
+        "shipping": _AMOUNT,
         "total": _AMOUNT,
+        "amount_paid": _AMOUNT,
+        "balance_due": _AMOUNT,
         "payment_method": _NULLABLE_STR,
+        "payment_instructions": _NULLABLE_STR,
         "customer_job": _NULLABLE_STR,
         "description": _NULLABLE_STR,
         "line_items": {
@@ -68,6 +78,7 @@ RECEIPT_INVOICE_SCHEMA = _obj(
 STATEMENT_SCHEMA = _obj(
     {
         "institution_name": _NULLABLE_STR,
+        "account_holder": _NULLABLE_STR,
         "account_last4": {
             "type": ["string", "null"],
             "description": "Only the last 4 digits of the account or card number",
@@ -163,6 +174,7 @@ BANK_PAGE_SCHEMA = _obj(
         "summary": _obj(
             {
                 "institution": _NULLABLE_STR,
+                "account_holder": _NULLABLE_STR,
                 "account_last4": _NULLABLE_STR,
                 "currency": _CURRENCY,
                 "period_start": _DATE,
@@ -212,28 +224,65 @@ SCHEMA_FOR_TYPE: dict[str, dict[str, Any]] = {
 }
 
 # Header fields shown in the review form, in display order: (key, label).
+# Reviewer fields come last: entered by the reviewer, never asked of the model.
+_REVIEWER_FIELDS = [("posting_date", "Posting date"), ("account", "Account (head of account)")]
+
+# A receipt (specification, section 6.1).
+RECEIPT_FIELDS: list[tuple[str, str]] = [
+    ("vendor_name", "Vendor"),
+    ("vendor_tax_id", "Vendor tax #"),
+    ("invoice_number", "Invoice #"),
+    ("invoice_date", "Invoice date"),
+    ("due_date", "Due date"),
+    ("currency", "Currency"),
+    ("subtotal", "Subtotal"),
+    ("discount", "Discount"),
+    ("gst", "GST"),
+    ("hst", "HST"),
+    ("pst", "PST"),
+    ("tip", "Tip / service charge"),
+    ("total", "Total"),
+    ("payment_method", "Payment method"),
+    ("customer_job", "Customer / job"),
+    ("description", "Description"),
+    *_REVIEWER_FIELDS,
+]
+
+# An invoice or bill (section 7.1). "direction": supplier bill or sales invoice, decides
+# the proposed journal entry (section 7.2).
+INVOICE_FIELDS: list[tuple[str, str]] = [
+    ("vendor_name", "Vendor"),
+    ("vendor_tax_id", "Vendor tax #"),
+    ("buyer_name", "Bill to"),
+    ("invoice_number", "Invoice #"),
+    ("invoice_date", "Invoice date"),
+    ("due_date", "Due date"),
+    ("po_number", "PO #"),
+    ("terms", "Terms"),
+    ("currency", "Currency"),
+    ("subtotal", "Subtotal"),
+    ("discount", "Discount"),
+    ("gst", "GST"),
+    ("hst", "HST"),
+    ("pst", "PST"),
+    ("shipping", "Shipping / other charges"),
+    ("total", "Total"),
+    ("amount_paid", "Amount paid"),
+    ("balance_due", "Balance due"),
+    ("payment_method", "Payment method"),
+    ("payment_instructions", "Payment details"),
+    ("customer_job", "Customer / job"),
+    ("description", "Description"),
+    *_REVIEWER_FIELDS,
+    ("direction", "Direction"),
+]
+
 HEADER_FIELDS: dict[str, list[tuple[str, str]]] = {
-    "receipt_invoice": [
-        ("vendor_name", "Vendor"),
-        ("invoice_number", "Invoice #"),
-        ("invoice_date", "Invoice date"),
-        ("due_date", "Due date"),
-        ("currency", "Currency"),
-        ("subtotal", "Subtotal"),
-        ("gst", "GST"),
-        ("hst", "HST"),
-        ("pst", "PST"),
-        ("total", "Total"),
-        ("payment_method", "Payment method"),
-        ("customer_job", "Customer / job"),
-        ("description", "Description"),
-        # Entered by the reviewer; never asked of the model (not printed on documents).
-        ("posting_date", "Posting date"),
-        ("account", "Account (head of account)"),
-    ],
+    "receipt_invoice": INVOICE_FIELDS,
     "statement": [
         ("institution_name", "Institution"),
         ("account_last4", "Account (last 4)"),
+        ("account_holder", "Account holder"),
         ("statement_period_start", "Period start"),
         ("statement_period_end", "Period end"),
         ("currency", "Currency"),
@@ -244,10 +293,15 @@ HEADER_FIELDS: dict[str, list[tuple[str, str]]] = {
 
 # Credit card statements show two more dates, after the period.
 CARD_HEADER_FIELDS: list[tuple[str, str]] = [
-    *HEADER_FIELDS["statement"][:4],
+    ("institution_name", "Institution"),
+    ("account_last4", "Account (last 4)"),
+    ("statement_period_start", "Period start"),
+    ("statement_period_end", "Period end"),
     ("statement_date", "Statement date"),
     ("payment_due_date", "Payment due date"),
-    *HEADER_FIELDS["statement"][4:],
+    ("currency", "Currency"),
+    ("opening_balance", "Opening balance"),
+    ("closing_balance", "Closing balance"),
     ("credit_limit", "Credit limit"),
     ("available_credit", "Available credit"),
     ("minimum_payment", "Minimum payment"),
@@ -257,6 +311,8 @@ CARD_HEADER_FIELDS: list[tuple[str, str]] = [
 def header_fields(doc_type: str) -> list[tuple[str, str]]:
     if doc_type == DocType.CREDIT_CARD_STATEMENT:
         return CARD_HEADER_FIELDS
+    if doc_type == DocType.RECEIPT:
+        return RECEIPT_FIELDS
     return HEADER_FIELDS[family(doc_type)]
 
 
@@ -264,10 +320,15 @@ def header_fields(doc_type: str) -> list[tuple[str, str]]:
 AMOUNT_KEYS = frozenset(
     {
         "subtotal",
+        "discount",
         "gst",
         "hst",
         "pst",
+        "tip",
+        "shipping",
         "total",
+        "amount_paid",
+        "balance_due",
         "opening_balance",
         "closing_balance",
         "credit_limit",
@@ -287,7 +348,30 @@ DATE_KEYS = frozenset(
     }
 )
 # Fields the reviewer fills in; blank is their normal starting state, not "missing".
-REVIEWER_KEYS = frozenset({"posting_date", "account"})
+REVIEWER_KEYS = frozenset({"posting_date", "account", "direction"})
+
+# Fields added for the specification that many documents simply do not print: blank is
+# normal for them, not "missing". (Older fields keep their behaviour.)
+OPTIONAL_KEYS = frozenset(
+    {
+        "vendor_tax_id",
+        "buyer_name",
+        "po_number",
+        "terms",
+        "discount",
+        "tip",
+        "shipping",
+        "amount_paid",
+        "balance_due",
+        "payment_instructions",
+        "account_holder",
+    }
+)
+
+# Invoice direction (section 7): who owes whom.
+SUPPLIER_BILL = "supplier_bill"
+SALES_INVOICE = "sales_invoice"
+DIRECTIONS = {SUPPLIER_BILL: "Supplier bill (we owe)", SALES_INVOICE: "Sales invoice (owed to us)"}
 
 
 def family(doc_type: str) -> str:

@@ -45,6 +45,17 @@
   {% endif %}
   {% if can_export %}
   <a class="btn" href="{% url 'document_intake:export-csv' document.pk %}" download>Export CSV</a>
+  {# Section 10: the common record format and the two bank-feed layouts. #}
+  <details class="menu">
+    <summary class="btn">Other formats</summary>
+    <div class="menu__list">
+      {% url 'document_intake:export-csv' document.pk as export_url %}
+      <a class="menu__item" href="{{ export_url }}?layout=records" download>Common records (CSV)</a>
+      <a class="menu__item" href="{{ export_url }}?layout=records_json" download>Common records (JSON)</a>
+      <a class="menu__item" href="{{ export_url }}?layout=bank3" download>Bank feed, 3 columns</a>
+      <a class="menu__item" href="{{ export_url }}?layout=bank4" download>Bank feed, 4 columns</a>
+    </div>
+  </details>
   {% endif %}
   {% if can_reject %}
   <button class="btn btn--danger" type="button"
@@ -65,7 +76,7 @@
 <div class="statusbar">
   <span class="badge badge--{{ document.status|tone }}">{{ document.get_status_display }}</span>
   <span class="statusbar__meta">
-    <span>{{ doc_type_label }}</span>
+    <span>{{ doc_type_label }}{% if result.classification.confidence %} <span title="How sure the type is: {% if result.classification.by == 'operator' %}chosen by a person{% else %}detected by the model, checked against the document's words{% endif %}">(type confidence {{ result.classification.confidence|floatformat:2 }})</span>{% endif %}</span>
     {% if result %}
     <span>Version {{ result.version }}</span>
     <span>{{ method_label }}</span>

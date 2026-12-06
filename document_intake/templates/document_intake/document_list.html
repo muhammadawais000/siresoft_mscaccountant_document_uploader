@@ -42,6 +42,11 @@
             </select>
             <span class="field__hint">Choose before adding files. Auto-detect asks the model.</span>
           </div>
+          <div class="field">
+            <label class="field__label" for="company-name">Company name (optional)</label>
+            <input class="input" id="company-name" name="company_name" maxlength="255" autocomplete="organization">
+            <span class="field__hint">Your client's own name: tells a supplier bill from a sales invoice.</span>
+          </div>
         </div>
       </div>
       <progress id="upload-progress" class="progress htmx-indicator" max="100" value="0"

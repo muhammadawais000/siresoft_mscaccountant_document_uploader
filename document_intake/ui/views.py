@@ -19,6 +19,7 @@ import functools
 import json
 import uuid
 from collections.abc import Callable
+from decimal import Decimal
 from typing import Any
 
 from django.contrib.auth.decorators import login_required
@@ -32,7 +33,7 @@ from django.http import (
     HttpResponse,
 )
 from django.http.response import HttpResponseBase
-from django.shortcuts import render
+from django.shortcuts import get_object_or_404, render
 from django.urls import NoReverseMatch, reverse
 from django.utils.http import content_disposition_header
 from django.views.decorators.http import require_GET, require_POST
@@ -54,6 +55,7 @@ from document_intake.models import (
     ExtractedLine,
     ExtractionMethod,
     ExtractionResult,
+    SameValueDecision,
 )
 from document_intake.services import (
     access,
@@ -61,10 +63,12 @@ from document_intake.services import (
     card_statement,
     chat,
     export,
+    journal,
     lifecycle,
     query,
     receipts,
     review,
+    same_value,
     upload,
 )
 
@@ -78,16 +82,20 @@ IN_PROGRESS = {DocumentStatus.UPLOADED, DocumentStatus.PROCESSING}
 EDITABLE = {DocumentStatus.NEEDS_REVIEW, DocumentStatus.NEEDS_CLARIFICATION}
 CAN_REJECT = {*EDITABLE, DocumentStatus.DUPLICATE, DocumentStatus.FAILED}
 
+# Bank statements: debits on the left money column, credits on the right (section 4.3).
 STATEMENT_COLUMNS = [
     {"key": "date", "label": "Date", "kind": "date"},
     {"key": "description", "label": "Description", "kind": "text"},
-    {"key": "debit", "label": "Debit", "kind": "money"},
-    {"key": "credit", "label": "Credit", "kind": "money"},
+    {"key": "debit", "label": "Debit (Out)", "kind": "money"},
+    {"key": "credit", "label": "Credit (In)", "kind": "money"},
     {"key": "balance", "label": "Balance", "kind": "money"},
 ]
+# Receipt and invoice items: quantity x unit price = line total (sections 6.3 and 7.3).
 RECEIPT_COLUMNS = [
     {"key": "description", "label": "Description", "kind": "text"},
-    {"key": "amount", "label": "Amount", "kind": "money"},
+    {"key": "quantity", "label": "Qty", "kind": "number"},
+    {"key": "unit_price", "label": "Unit price", "kind": "number"},
+    {"key": "amount", "label": "Line total", "kind": "money"},
     {"key": "tax", "label": "Tax", "kind": "money"},
 ]
 
@@ -269,7 +277,10 @@ def upload_documents(request: HttpRequest) -> HttpResponse:
             continue
         try:
             document = upload.create_document(
-                upload=file, uploaded_by=request.user, doc_type=doc_type
+                upload=file,
+                uploaded_by=request.user,
+                doc_type=doc_type,
+                company_name=request.POST.get("company_name", "")[:255],
             )
         except IntakeError as exc:
             results.append({"name": file.name, "ok": False, "text": str(exc)})
@@ -456,28 +467,38 @@ def review_context(document: Document, *, can_review: bool) -> dict[str, Any]:
         )
 
     columns = STATEMENT_COLUMNS if statement else RECEIPT_COLUMNS
+    found = same_value.decisions(result)
+    marks = same_value.line_marks(found)
     for line in lines:
         line.cells = [  # type: ignore[attr-defined]
-            {**col, "value": getattr(line, col["key"])} for col in columns
+            {**col, "value": _cell_value(getattr(line, col["key"]), col["kind"])} for col in columns
         ]
+        line.same_value = marks.get(line.line_no, "")  # type: ignore[attr-defined]
+    # Lines the operator excluded stay in the table but not in any total (section 8.3).
+    kept = [line for line in lines if not line.excluded_by_operator]
 
     if statement:
         credit_card = document.effective_doc_type == DocType.CREDIT_CARD_STATEMENT
-        totals_rows = totals.statement_rows(values, lines, credit_card)
+        totals_rows = totals.statement_rows(values, kept, credit_card)
     else:
-        totals_rows = totals.receipt_rows(values, lines)
+        totals_rows = totals.receipt_rows(values, kept)
 
-    report = card_statement.build_report(result, fields, lines)
-    context["card"] = card_tables(report, lines) if report is not None else None
+    report = card_statement.build_report(result, fields, kept)
+    context["card"] = card_tables(report, kept) if report is not None else None
+    context["same_value"] = [
+        _decision_view(document, decision, context["editable"]) for decision in found
+    ]
+    context["same_value_open"] = sum(1 for decision in found if decision.open)
+    context["journal"] = None if statement else _journal_view(document, fields, kept)
     context.update(
         fields=fields,
         lines=lines,
         statement=statement,
         columns=columns,
         totals_rows=totals_rows,
-        debit_total=sum((line.debit or 0 for line in lines), 0),
-        credit_total=sum((line.credit or 0 for line in lines), 0),
-        amount_total=sum((line.amount or 0 for line in lines), 0),
+        debit_total=sum((line.debit or 0 for line in kept), 0),
+        credit_total=sum((line.credit or 0 for line in kept), 0),
+        amount_total=sum((line.amount or 0 for line in kept), 0),
         issues=issues,
         open_issues=len(open_issues),
         open_errors=len(open_errors),
@@ -485,6 +506,77 @@ def review_context(document: Document, *, can_review: bool) -> dict[str, Any]:
         method_label=dict(ExtractionMethod.choices).get(result.extraction_method, ""),
     )
     return context
+
+
+def _cell_value(value: Any, kind: str) -> Any:
+    """Quantities and unit prices without trailing zeros: 2, 8.5, 1.459."""
+    if kind == "number" and isinstance(value, Decimal):
+        text = f"{value.normalize():f}"
+        return text if "." not in text else text.rstrip("0").rstrip(".")
+    return value
+
+
+def _decision_view(document: Document, decision: Any, editable: bool) -> dict[str, Any]:
+    """One same-value question for the prompt (sections 8.3 and 8.4)."""
+    outcomes = same_value.balance_outcomes(decision) if decision.open else {}
+    entries = []
+    for letter, entry in same_value.letters(decision):
+        link = ""
+        if entry["this_document"] and entry.get("page"):
+            link = reverse("document_intake:page-image", args=[document.pk, entry["page"]])
+        elif not entry["this_document"]:
+            link = reverse("document_intake:document-review", args=[entry["document_id"]])
+        entries.append(
+            {
+                **entry,
+                "letter": letter,
+                "link": link,
+                "amount": Decimal(entry["amount"]) if entry["amount"] else None,
+                "side_label": same_value.SIDE_WORDS.get(entry["side"], ""),
+                "kept": entry["key"] in decision.kept,
+                "excluded": entry["key"] in decision.excluded,
+            }
+        )
+    return {
+        "decision": decision,
+        "pk": decision.pk,
+        "decision_id": decision.decision_id,
+        "kind": decision.get_kind_display(),
+        "message": same_value.message(decision),
+        "entries": entries,
+        "two": len(entries) == 2,
+        "choices": [
+            {"value": value, "label": label, "allowed": allowed}
+            for value, label, allowed in same_value.choices_for(decision)
+        ],
+        "balance_note": same_value.balance_note(outcomes),
+        "editable": editable,
+    }
+
+
+def _journal_view(document: Document, fields: list[Any], lines: list[Any]) -> dict[str, Any] | None:
+    """The proposed journal entry of a receipt or invoice (sections 6.3 and 7.3)."""
+    from document_intake.services.validation import field_input, line_input
+
+    doc_type = document.effective_doc_type
+    inputs = {field.key: field_input(field) for field in fields}
+    entries = journal.entries_for(
+        doc_type,
+        inputs,
+        [line_input(line, doc_type) for line in lines],
+        company_name=document.company_name,
+    )
+    if not entries:
+        return None
+    entry = entries[0]
+    return {
+        "entry": entry,
+        "postings": entry.postings,
+        "total_debit": entry.total_debit,
+        "total_credit": entry.total_credit,
+        "balanced": entry.balanced(Decimal("0.01")),
+        "note": entry.note,
+    }
 
 
 def render_review_body(request: HttpRequest, document: Document) -> HttpResponse:
@@ -573,6 +665,23 @@ def add_line(request: HttpRequest, pk: Any) -> HttpResponse:
 @require_POST
 def delete_line(request: HttpRequest, pk: Any, line_id: Any) -> HttpResponse:
     return _edit(request, pk, lambda doc: review.delete_line(doc, line_id, request.user))
+
+
+@intake_view
+@require_POST
+def decide_same_value(request: HttpRequest, pk: Any, decision_id: Any) -> HttpResponse:
+    """The operator's answer to a same-value question (section 8)."""
+    document = get_document(request, pk, review_action=True)
+    decision = get_object_or_404(SameValueDecision, pk=decision_id, document=document)
+    choice = request.POST.get("choice", "")
+    try:
+        same_value.decide(decision, request.user, choice, keep=request.POST.getlist("keep"))
+    except IntakeError as exc:
+        return show_message(request, str(exc))
+    document.refresh_from_db()
+    if document.status not in EDITABLE:  # this document was the duplicate
+        return refresh_page()
+    return render_review_body(request, document)
 
 
 @intake_view
@@ -794,11 +903,13 @@ def original_file(request: HttpRequest, pk: Any) -> FileResponse:
 @require_GET
 def export_csv(request: HttpRequest, pk: Any) -> HttpResponse:
     document = get_document(request, pk, review_action=True)
+    layout = request.GET.get("layout", "default") or "default"
     try:
-        filename, text = export.export_csv(document, request.user)
+        filename, text = export.export_csv(document, request.user, layout)
     except IntakeError as exc:
         return HttpResponse(str(exc), status=409, content_type="text/plain")
-    response = HttpResponse(text, content_type="text/csv; charset=utf-8")
+    kind = "application/json" if filename.endswith(".json") else "text/csv"
+    response = HttpResponse(text, content_type=f"{kind}; charset=utf-8")
     response["Content-Disposition"] = content_disposition_header(True, filename) or "attachment"
     response["Cache-Control"] = "private, no-store"
     return response

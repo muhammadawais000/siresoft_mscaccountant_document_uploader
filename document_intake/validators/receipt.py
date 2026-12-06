@@ -21,24 +21,82 @@ def _taxes(fields: Mapping[str, FieldInput]) -> tuple[Decimal, bool]:
     return sum(present, ZERO), bool(present)
 
 
+# Below the subtotal (specification, section 9): subtotal - discount + tax + tip +
+# shipping = total. A discount is printed as a negative or with a minus sign: its size counts.
+EXTRA_CHARGES = (("tip", "tip"), ("shipping", "shipping"))
+
+
 def check_totals(fields: Mapping[str, FieldInput], cfg: RuleConfig) -> list[Issue]:
-    """subtotal + taxes == total."""
+    """subtotal - discount + taxes + tip + shipping == total."""
     subtotal, total = money(fields, "subtotal"), money(fields, "total")
     if subtotal is None or total is None:
         return []
-    if any(fields.get(k) is not None and fields[k].problem for k in TAX_KEYS):
-        return []  # an unreadable tax is already an error; the sum would be meaningless
+    keys = (*TAX_KEYS, "discount", "tip", "shipping")
+    if any(fields.get(k) is not None and fields[k].problem for k in keys):
+        return []  # an unreadable value is already an error; the sum would be meaningless
     tax, _ = _taxes(fields)
+    discount = money(fields, "discount")
     expected = subtotal + tax
+    parts = [f"Subtotal {fmt(subtotal)}"]
+    if discount:
+        expected -= abs(discount)
+        parts.append(f"- discount {fmt(abs(discount))}")
+    parts.append(f"+ tax {fmt(tax)}")
+    for key, label in EXTRA_CHARGES:
+        value = money(fields, key)
+        if value:
+            expected += value
+            parts.append(f"+ {label} {fmt(value)}")
     if close(expected, total, cfg.tolerance):
         return []
     return [
         Issue(
             "total_mismatch",
             Sev.ERROR,
-            f"Subtotal {fmt(subtotal)} + tax {fmt(tax)} = {fmt(expected)}, "
+            f"{' '.join(parts)} = {fmt(expected)}, "
             f"but total is {fmt(total)} (difference {fmt(total - expected)}).",
             "total",
+        )
+    ]
+
+
+def check_line_arithmetic(lines: Sequence[LineInput], cfg: RuleConfig) -> list[Issue]:
+    """Quantity x unit price = line total, for lines that show all three."""
+    issues = []
+    for line in lines:
+        if line.quantity is None or line.unit_price is None or line.amount is None:
+            continue
+        expected = (line.quantity * line.unit_price).quantize(Decimal("0.01"))
+        if close(expected, line.amount, cfg.tolerance):
+            continue
+        issues.append(
+            Issue(
+                "line_arithmetic_mismatch",
+                Sev.WARNING,
+                f"Quantity {line.quantity.normalize():f} x unit price "
+                f"{line.unit_price.normalize():f} = {fmt(expected)}, but the line total is "
+                f"{fmt(line.amount)}.",
+                line_no=line.line_no,
+            )
+        )
+    return issues
+
+
+def check_balance_due(fields: Mapping[str, FieldInput], cfg: RuleConfig) -> list[Issue]:
+    """Total - amount paid = balance due (partly paid invoices keep both)."""
+    total, paid, due = (money(fields, key) for key in ("total", "amount_paid", "balance_due"))
+    if total is None or due is None:
+        return []
+    expected = total - (paid or ZERO)
+    if close(expected, due, cfg.tolerance):
+        return []
+    return [
+        Issue(
+            "balance_due_mismatch",
+            Sev.WARNING,
+            f"Total {fmt(total)} - amount paid {fmt(paid or ZERO)} = {fmt(expected)}, but "
+            f"balance due is {fmt(due)} (difference {fmt(due - expected)}).",
+            "balance_due",
         )
     ]
 
@@ -131,6 +189,8 @@ def validate_receipt(
         *line_problems(lines),
         *check_totals(fields, cfg),
         *check_line_sum(fields, lines, cfg),
+        *check_line_arithmetic(lines, cfg),
+        *check_balance_due(fields, cfg),
         *check_tax_rate(fields, cfg),
         *check_dates(fields, cfg),
         *check_negative_total(fields),

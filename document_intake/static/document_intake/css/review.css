@@ -378,6 +378,7 @@
 .menu__item:hover,
 .menu__item:focus-visible { background: var(--c-info-bg); }
 .menu__item:disabled { color: var(--c-ink-faint); cursor: not-allowed; background: none; }
+a.menu__item { color: inherit; text-decoration: none; }
 
 .textarea {
   width: 100%;
@@ -390,3 +391,38 @@
 
 .check { display: flex; gap: var(--sp-2); align-items: flex-start; }
 .check input { margin-top: 3px; }
+
+/* Same-value entries (specification, section 8) */
+.same-value__item {
+  padding: var(--sp-3) var(--sp-4);
+  border-top: 1px solid var(--c-border);
+}
+.same-value__item.is-open {
+  background: var(--c-warn-bg);
+}
+.same-value__message {
+  margin: 0 0 var(--sp-2);
+}
+.same-value__table th[scope="row"] {
+  text-align: left;
+  white-space: nowrap;
+}
+.same-value__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+  margin-top: var(--sp-2);
+}
+.same-value__balance {
+  margin: var(--sp-2) 0 0;
+}
+.data-table tr.is-excluded td {
+  opacity: 0.6;
+  text-decoration: line-through;
+}
+.data-table tr.is-excluded td.lines__state {
+  text-decoration: none;
+}
+.journal__note {
+  padding: 0 var(--sp-4) var(--sp-3);
+}

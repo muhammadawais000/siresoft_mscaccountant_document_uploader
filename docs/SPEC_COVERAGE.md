@@ -1,0 +1,170 @@
+# "OCR Financial Document Scanner – Specification": what is implemented
+
+This page maps each section of the specification (27 November 2026) to the code. Where
+something is done differently or only partly, it says so and why.
+
+No figure is ever claimed to be 100% correct. The checks of section 9 and the operator's
+decisions of section 8 are what make the figures safe to export.
+
+## 2. Models
+
+| Spec | Here |
+|---|---|
+| Vision-language model (Qwen2.5-VL / Qwen3-VL) with a JSON prompt per type | Qwen via Ollama, on our own server. One JSON schema per type (`extraction/schemas.py`, `prompts.py`). |
+| pdfplumber for digital PDFs | Used first; the model only reads what the text cannot (`extraction/sources.py`, `bank_layout.py`). |
+| PaddleOCR as fallback / cross-check | PaddleOCR (PP-OCR) is optional, `INTAKE_OCR_ENGINE=paddle` ([PADDLE_OCR.md](PADDLE_OCR.md)). Tesseract stays the default. |
+| PP-StructureV3, Docling, docTR, Table Transformer | **Not used.** The column reader (`bank_layout.py`) places OCR words under the column headings, and the balance checks catch drift. They can be added later. |
+| LayoutLMv3 (non-commercial), Marker/Surya, MinerU (AGPL) | Not used, as the spec warns. |
+
+No document leaves the server: only Ollama on the same machine is called.
+
+## 3. Pipeline
+
+| Step | Here |
+|---|---|
+| 1 Upload | `services/upload.py`: stored with an id and its SHA-256. |
+| 2 Digital or scanned | `extraction/sources.py`: text layer, else OCR. |
+| 3 Classify, **with confidence** | The model names the type; `extraction/type_evidence.py` gives a confidence from the document's own words (1.0 chosen by a person, 0.9 words agree, 0.75 tie, 0.5 no text, 0.4 words disagree, which also adds the warning `classification_unsure`). Stored in `ExtractionResult.classification`; shown next to the type. It is evidence, not a model probability. |
+| 4 Extract | One schema per type. |
+| 5 Normalize | Dates to YYYY-MM-DD, amounts as `Decimal` (never float), CR/DR and minus signs to a side (`extraction/parsing.py`). |
+| 6 Validate | Section 9 below. |
+| 7 Duplicate check | Section 8 below. |
+| 8 Review screen | Sections 4–7 below. |
+| 9 Export | Section 10 below. |
+
+**3.1 Two views of debit and credit.** The review screen shows the statement as printed; the
+proposed journal entries (`services/journal.py`) are in the company's books: money into the
+bank is Debit Bank, a card purchase is Debit Expense / Credit Credit Card, and so on.
+
+## 4. Bank statement
+
+- Fields: bank name, **account holder** (new), account (last 4 only), period, opening and
+  closing balance, printed total debits / credits and their counts, transactions.
+- Review screen: columns **Debit (Out)** and **Credit (In)**, Balance, a status column
+  (**Same value – ask**, **Excluded by operator**, or the check's flag), a TOTALS row, and the
+  Totals check with the calculated closing balance and "✓ Matches".
+- Repeated headers, "balance forward" lines and the model's wrapped description lines are
+  not counted as transactions.
+- Shown as "4821" in the field "Account (last 4)", not "XXXX-4821": only the last 4 digits
+  are ever stored.
+
+## 5. Credit card statement
+
+Previous balance, payments and credits, charges, new balance, statement and due date,
+minimum payment, credit limit, available credit; charges and payments in their own tables;
+the summary check (previous − payments + charges = new balance). Journal per line (5.2):
+purchase, refund, payment, interest (Interest Expense), fees (Bank Charges), cash advance.
+A foreign-currency purchase is posted at the converted amount the statement shows.
+
+## 6. Receipt
+
+- New fields: vendor tax number, discount, tip / service charge. Items have **Qty, Unit
+  price, Line total**.
+- Proposed journal entry (6.2): Debit expense (subtotal less discount; the reviewer's
+  "Account" field names the account), Debit Input Tax, Debit tip (Meals and
+  Entertainment), Credit Cash / Bank / Credit Card from the payment method. Unknown payment
+  method: Bank, and the screen says it was assumed. A negative total (refund) turns every
+  side round.
+
+## 7. Invoice / bill
+
+- New fields: buyer ("Bill to"), PO number, terms, shipping, amount paid, balance due,
+  payment details (stored as a note, not posted), and **Direction**.
+- Direction: the reviewer's Direction field (supplier bill / sales invoice); else the
+  company's own name, given at upload ("Company name", optional; API `company_name`),
+  found in the Bill To block (a bill to us) or in the seller block (our sales invoice);
+  else a supplier bill is assumed and a warning (`invoice_direction_assumed`) says so.
+- Journal (7.2): supplier bill Debit expense + Input Tax, Credit Accounts Payable; sales
+  invoice Debit Accounts Receivable, Credit Revenue + Output Tax. Payments of invoices come
+  from the bank statement lines.
+
+## 8. Same-value entries — the operator decides
+
+`services/same_value.py`, model `SameValueDecision`, panel "Same-value entries" on the
+review page, API `POST /documents/{id}/same-value/{decision_id}/`.
+
+| Scenario (8.2) | Here |
+|---|---|
+| Same amount, same side, inside one document | Statement lines. Asked once per group. |
+| Same amount and side across documents | Against the client's other documents (same owner reference, else same uploader), within ± `INTAKE_SAME_VALUE_DATE_WINDOW_DAYS` (7). Sides are compared as money out / money in, so a bank payment to a card and the card's "payment received" are not flagged. A receipt or invoice is one entry: its total. |
+| Same invoice / receipt number | Strong warning (same vendor when both are known). |
+| Same file twice | Unchanged: the upload is marked duplicate and not extracted. If it is extracted anyway (reprocessed, or `SKIP_EXTRACTION_FOR_DUPLICATES` off), it is asked as a strong warning. |
+| Opposite sides | `INTAKE_SAME_VALUE_OPPOSITE_SIDES=true`. Off by default. |
+
+Rules (8.3, 8.4):
+
+- Nothing is decided or deleted by the system. No answer is preselected.
+- Buttons: Keep Entry A only, Keep Entry B only, Keep both, Review later. For three or more
+  entries, a checkbox for each; at least one is kept.
+- A row not kept is marked **excluded by operator**: it stays on the screen, crossed out,
+  and is left out of totals, checks, the journal and the bank-feed exports.
+- Bank statements: the prompt says whether the balance reconciles with each choice ("only
+  matches when both rows are kept"), and the decision records "Reconciled" / "Not
+  reconciled".
+- Approval (and so export) is blocked while any question is pending or held for later.
+  There is no override.
+- Audit (8.5): every answer is in the activity log with the decision id (DUP-2026-000153),
+  entries compared, amount, choice, operator, time and balance check. Decisions are kept
+  after they stop applying (an amount edited away, a new extraction).
+- Only this document's entries can be excluded from its page; another document's entry is
+  excluded on that document's page (the button is disabled with that reason). Keeping only
+  the other document's entry, when this document is one receipt or invoice, marks this
+  document a duplicate of the other.
+
+**Partial — the row's image snippet (8.4).** The prompt links to the page image (and to the
+other document). Cropping the exact row needs each row's position on the page, which only
+digital PDFs and OCR give, not the vision model; it is not done yet.
+
+**Choice — receipt item lines** are not compared with each other: they are parts of one
+total, not separate postings (two coffees of 3.50 are not duplicates).
+
+## 9. Validation checks
+
+| Check | Rule code | Effect |
+|---|---|---|
+| Bank: opening + credits − debits = closing | `balance_mismatch` | Error |
+| Bank: running balance per row | `running_balance_mismatch` | Error on the row |
+| Bank: rows against printed totals / counts | `bank_totals_mismatch` | Error (warning when the totals were read from a scan) |
+| Card: previous − payments + charges = new | card summary check | Error |
+| Receipt / invoice: subtotal − discount + tax + tip + shipping = total | `total_mismatch` | Error |
+| Receipt: qty × unit price = line total | `line_arithmetic_mismatch` | Warning on the line |
+| Invoice: total − amount paid = balance due | `balance_due_mismatch` | Warning |
+| All: journal debits = credits | `journal_unbalanced` | Error |
+
+"Block export": errors block approval, and only approved documents can be exported. As
+before, a reviewer can approve with open errors only by ticking "I have checked the open
+errors against the document" — recorded in the audit log. Same-value questions cannot be
+overridden this way.
+
+## 10. Export
+
+Review page → "Other formats", or API `GET /documents/{id}/export.csv?layout=…`:
+
+| Layout | Content |
+|---|---|
+| (none) | The existing CSV, unchanged (excluded rows left out). |
+| `records` / `records_json` | The common record, one per journal line: transaction_id, entry_id, document_type (bank_statement, credit_card, receipt, invoice_bill), document_id, page, line, date, description, debit, credit, account, counterparty, tax_amount, tax_rate, currency, confidence, review_status (approved, excluded_by_operator, pending). |
+| `bank3` | Date, Description, Amount (money out negative). |
+| `bank4` | Date, Description, Debit, Credit. |
+
+`confidence` is evidence-based: 1.0 typed or confirmed by a person, 0.95 PDF text and every
+check passed, 0.9 OCR or model and every check passed, 0.6 with a warning, 0.3 with an
+error. Ledger account names are the `LEDGER_ACCOUNTS` setting.
+
+**To confirm:** the exact import format of the target accounting software (QuickBooks
+Online, Desktop or another) must still be checked against its own documentation, as the
+specification says.
+
+## Settings
+
+| Env | Default | |
+|---|---|---|
+| `INTAKE_SAME_VALUE_CHECK` | true | the section 8 rule |
+| `INTAKE_SAME_VALUE_DATE_WINDOW_DAYS` | 7 | cross-document window |
+| `INTAKE_SAME_VALUE_OPPOSITE_SIDES` | false | also flag one out and one in |
+
+## Tests
+
+`tests/unit/test_spec_rules.py` (checks, parsing, journal, type confidence) and
+`tests/e2e/test_same_value.py` (section 8 end to end, review page, API, exports), with the
+specification's own example figures.

@@ -146,6 +146,7 @@ def create_document(
     doc_type: str = DocType.AUTO,
     owner_reference: uuid.UUID | None = None,
     request_reference: str = "",
+    company_name: str = "",
     enqueue: bool = True,
 ) -> Document:
     """Validate and store an upload, write the audit entry, and queue extraction.
@@ -164,6 +165,7 @@ def create_document(
         uploaded_by=uploaded_by,
         owner_reference=owner_reference,
         request_reference=request_reference,
+        company_name=company_name.strip()[:255],
         original_filename=validated.original_filename,
         mime_type=validated.mime_type,
         size_bytes=validated.size_bytes,

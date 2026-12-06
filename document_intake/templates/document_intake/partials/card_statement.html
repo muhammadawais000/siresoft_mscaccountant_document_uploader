@@ -72,7 +72,9 @@
           </td>
           {% endif %}
           <td class="lines__state">
-            {% if line.status != "ok" %}
+            {% if line.same_value == "ask" %}
+            <a class="badge badge--warn" href="#same-value-title" title="Same value: choose which to keep">Same value – ask</a>
+            {% elif line.status != "ok" %}
             <span class="lines__flag lines__flag--{{ line.status }}" title="{{ line.status_reason }}"
                   aria-label="{{ line.get_status_display }}: {{ line.status_reason }}">!</span>
             {% endif %}

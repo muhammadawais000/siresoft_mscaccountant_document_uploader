@@ -65,6 +65,8 @@ class LineInput:
     balance: Decimal | None = None
     tax: Decimal | None = None
     posting_date: Date | None = None
+    quantity: Decimal | None = None
+    unit_price: Decimal | None = None
     # (severity, message) found while parsing the model's values for this line.
     problems: tuple[tuple[Sev, str], ...] = field(default_factory=tuple)
 

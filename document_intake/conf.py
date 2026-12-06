@@ -240,6 +240,31 @@ DEFAULTS: dict[str, Any] = {
     # Validation
     "AMOUNT_TOLERANCE": "0.01",
     "EXPECTED_TAX_RATE": "0.13",  # Ontario HST, warning only
+    # Same-value entries (specification, section 8): the operator chooses what to keep.
+    # SAME_VALUE_CHECK: turn the rule off only on the host's explicit decision.
+    # SAME_VALUE_DATE_WINDOW_DAYS: entries of other documents are compared within +/- days.
+    # SAME_VALUE_OPPOSITE_SIDES: also flag one money-out and one money-in of the same amount.
+    "SAME_VALUE_CHECK": True,
+    "SAME_VALUE_DATE_WINDOW_DAYS": 7,
+    "SAME_VALUE_OPPOSITE_SIDES": False,
+    # Ledger accounts of the proposed journal entries (sections 3.1, 5.2, 6.2, 7.2) and of
+    # the common export record (section 10). A reviewer's "Account" field replaces the
+    # expense (or revenue) account of one document.
+    "LEDGER_ACCOUNTS": {
+        "bank": "Bank",
+        "cash": "Cash",
+        "credit_card": "Credit Card",
+        "expense": "Uncategorized Expense",
+        "income": "Uncategorized Income",
+        "revenue": "Revenue",
+        "input_tax": "Input Tax",
+        "output_tax": "Output Tax",
+        "payable": "Accounts Payable",
+        "receivable": "Accounts Receivable",
+        "tips": "Meals and Entertainment",
+        "interest": "Interest Expense",
+        "bank_charges": "Bank Charges",
+    },
     # Access control. A portal swaps these for its own role / client-assignment rules.
     # PERMISSION_CLASSES: DRF permission classes for every API view.
     # DOCUMENT_SCOPE: function (user, queryset) -> queryset of documents the user may see.

@@ -14,9 +14,10 @@ from document_intake.models import (
     ExtractedField,
     ExtractedLine,
     ExtractionResult,
+    SameValueDecision,
     ValidationIssue,
 )
-from document_intake.services import card_statement
+from document_intake.services import card_statement, same_value
 
 # ------------------------------------------------------------------ documents
 
@@ -29,6 +30,10 @@ class DocumentUploadSerializer(serializers.Serializer[None]):
     owner_reference = serializers.UUIDField(required=False, allow_null=True, default=None)
     request_reference = serializers.CharField(
         required=False, allow_blank=True, max_length=128, default=""
+    )
+    # The client company's own name: tells a supplier bill from a sales invoice.
+    company_name = serializers.CharField(
+        required=False, allow_blank=True, max_length=255, default=""
     )
 
 
@@ -66,6 +71,7 @@ class DocumentSerializer(serializers.ModelSerializer[Document]):
             "open_errors",
             "created_at",
             "updated_at",
+            "company_name",
         )
         read_only_fields = fields
 
@@ -137,6 +143,9 @@ class ExtractedLineSerializer(serializers.ModelSerializer[ExtractedLine]):
             "status_reason",
             "edited_by",
             "edited_at",
+            "quantity",
+            "unit_price",
+            "excluded_by_operator",
         )
         read_only_fields = fields
 
@@ -182,16 +191,43 @@ class ExtractionResultSerializer(serializers.ModelSerializer[ExtractionResult]):
             "header_fields",
             "lines",
             "issues",
+            "classification",
         )
         read_only_fields = fields
 
     def to_representation(self, instance: ExtractionResult) -> dict[str, Any]:
         """Card statements add ``CardReport`` keys; every other result is unchanged."""
         data: dict[str, Any] = super().to_representation(instance)
-        report = card_statement.build_report(instance, instance.fields.all(), instance.lines.all())
+        kept = instance.lines.filter(excluded_by_operator=False)
+        report = card_statement.build_report(instance, instance.fields.all(), kept)
         if report is not None:
             data.update(report.as_dict())
+        # Section 8: the same-value questions and the operator's answers.
+        data["same_value_decisions"] = [
+            same_value_data(decision) for decision in same_value.decisions(instance)
+        ]
         return data
+
+
+def same_value_data(decision: SameValueDecision) -> dict[str, Any]:
+    return {
+        "id": str(decision.pk),
+        "decision_id": decision.decision_id,
+        "kind": decision.kind,
+        "strong": decision.strong,
+        "message": same_value.message(decision),
+        "amount": None if decision.amount is None else str(decision.amount),
+        "side": decision.side,
+        "entries": decision.entries,
+        "choices": [value for value, _, allowed in same_value.choices_for(decision) if allowed],
+        "status": decision.status,
+        "choice": decision.choice,
+        "kept": decision.kept,
+        "excluded": decision.excluded,
+        "decided_by": str(decision.decided_by_id) if decision.decided_by_id else None,
+        "decided_at": decision.decided_at.isoformat() if decision.decided_at else None,
+        "balance_check_after_choice": decision.balance_check_after_choice,
+    }
 
 
 class AuditEntrySerializer(serializers.ModelSerializer[AuditLog]):
@@ -242,6 +278,12 @@ class LineEditSerializer(serializers.Serializer[None]):
     card_last4 = serializers.RegexField(r"^\d{4}$", required=False, allow_blank=True)
     pre_tax = _money()
     category = serializers.CharField(required=False, allow_blank=True, max_length=128)
+    quantity = serializers.DecimalField(
+        max_digits=14, decimal_places=4, required=False, allow_null=True
+    )
+    unit_price = serializers.DecimalField(
+        max_digits=14, decimal_places=4, required=False, allow_null=True
+    )
 
 
 class IssueResolveSerializer(serializers.Serializer[None]):
@@ -262,6 +304,15 @@ class RejectSerializer(serializers.Serializer[None]):
 
 class ClarifySerializer(serializers.Serializer[None]):
     question = serializers.CharField(max_length=500)
+
+
+class SameValueDecideSerializer(serializers.Serializer[None]):
+    choice = serializers.ChoiceField(
+        choices=["keep_a", "keep_b", "keep_both", "keep_selected", "review_later"]
+    )
+    keep = serializers.ListField(
+        child=serializers.CharField(max_length=64), required=False, max_length=200
+    )
 
 
 class MarkDuplicateSerializer(serializers.Serializer[None]):

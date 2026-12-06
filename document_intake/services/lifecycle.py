@@ -30,7 +30,7 @@ from document_intake.models import (
 )
 from document_intake.signals import document_approved
 
-from . import audit
+from . import audit, same_value
 
 logger = logging.getLogger(__name__)
 
@@ -112,6 +112,13 @@ def approve(
     with transaction.atomic():
         # Lock first so issues cannot change between the check and the approval.
         document = Document.objects.select_for_update().get(pk=document.pk)
+        pending = same_value.open_decisions(document)
+        if pending:
+            # Section 8: no override. The operator must choose which entries to keep.
+            raise ApprovalBlocked(
+                f"{len(pending)} same-value question(s) still need an answer: choose which "
+                "entries to keep first."
+            )
         errors = open_errors(document)
         if errors and not acknowledge_errors:
             raise ApprovalBlocked(

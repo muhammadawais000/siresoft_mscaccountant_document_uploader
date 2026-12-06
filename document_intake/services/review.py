@@ -44,6 +44,9 @@ LINE_FIELDS = (
     "transaction_number",
     "card_last4",
     "pre_tax",
+    # Receipt and invoice items
+    "quantity",
+    "unit_price",
 )
 TEXT_FIELDS = ("description", "category", "transaction_number", "card_last4")
 

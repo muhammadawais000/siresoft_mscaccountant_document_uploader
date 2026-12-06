@@ -14,7 +14,7 @@ from document_intake.services.extraction import run_extraction
 from document_intake.tests.card_fixtures import BMO_PAGES, BMO_TEXT, PageProvider, make_pdf
 from document_intake.tests.conftest import make_image
 from document_intake.tests.e2e.test_card_statement import api, extract
-from document_intake.tests.factories import DocumentFactory
+from document_intake.tests.factories import DocumentFactory, keep_every_entry
 
 pytestmark = pytest.mark.django_db
 HTMX = {"HTTP_HX_REQUEST": "true"}
@@ -132,6 +132,7 @@ def test_same_file_twice_and_credit_rows_are_refused(client_of, user) -> None:
 
 def test_receipts_can_still_be_added_after_approval(client_of, user, staff_user) -> None:
     doc, _ = extract(user, "bmo")
+    keep_every_entry(doc, staff_user)  # the statement has two purchases of the same amount
     lifecycle.approve(doc, staff_user)
     line = purchase(doc)
     response = client_of.post(url("attach-receipt", doc, line_id=line.pk), {"file": png()}, **HTMX)

@@ -11,6 +11,7 @@ from .choices import (
 from .document import Document
 from .extraction import ExtractedField, ExtractedLine, ExtractionResult, ValidationIssue
 from .receipt import TransactionReceipt
+from .same_value import SameValueChoice, SameValueDecision, SameValueKind, SameValueStatus
 
 __all__ = [
     "AuditAction",
@@ -25,6 +26,10 @@ __all__ = [
     "ExtractionResult",
     "FieldStatus",
     "HardDeleteForbidden",
+    "SameValueChoice",
+    "SameValueDecision",
+    "SameValueKind",
+    "SameValueStatus",
     "Severity",
     "TransactionReceipt",
     "ValidationIssue",

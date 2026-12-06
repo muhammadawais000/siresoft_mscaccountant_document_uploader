@@ -30,6 +30,11 @@ urlpatterns = [
     path(doc + "lines/<uuid:line_id>/", views.edit_line, name="edit-line"),
     path(doc + "lines/<uuid:line_id>/delete/", views.delete_line, name="delete-line"),
     path(doc + "issues/<uuid:issue_id>/", views.resolve_issue, name="resolve-issue"),
+    path(
+        doc + "same-value/<uuid:decision_id>/",
+        views.decide_same_value,
+        name="decide-same-value",
+    ),
     # Status changes: answer by reloading the page
     path(doc + "approve/", views.approve, name="approve"),
     path(doc + "reject/", views.reject, name="reject"),

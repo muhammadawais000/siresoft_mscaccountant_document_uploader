@@ -3,6 +3,7 @@
 import hashlib
 import uuid
 from decimal import Decimal
+from typing import Any
 
 import factory
 from django.contrib.auth import get_user_model
@@ -98,3 +99,16 @@ class AuditLogFactory(factory.django.DjangoModelFactory):
     action = AuditAction.UPLOAD
     actor = factory.LazyAttribute(lambda o: o.document.uploaded_by)
     metadata = factory.LazyFunction(lambda: {"trace": uuid.uuid4().hex})
+
+
+def keep_every_entry(document: Document, actor: Any) -> None:
+    """Answer every same-value question of ``document`` with "keep them all" (section 8),
+    as an operator would for entries that are real (two equal purchases)."""
+    from document_intake.services import same_value
+
+    for decision in same_value.open_decisions(document):
+        if len(decision.entries) == 2:
+            same_value.decide(decision, actor, same_value.KEEP_BOTH)
+        else:
+            keys = [entry["key"] for entry in decision.entries]
+            same_value.decide(decision, actor, same_value.KEEP_SELECTED, keep=keys)

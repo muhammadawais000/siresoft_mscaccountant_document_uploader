@@ -45,6 +45,7 @@ class _Printed(BaseModel):
 
 class BankSummary(_Printed):
     institution: str | None = None
+    account_holder: str | None = None
     account_last4: str | None = None
     currency: str | None = None
     period_start: str | None = None
@@ -883,6 +884,7 @@ def build_data(
     }
     return {
         "institution_name": summary.get("institution"),
+        "account_holder": summary.get("account_holder"),
         "account_last4": card.last4(summary.get("account_last4")) or None,
         "statement_period_start": start.isoformat() if start else None,
         "statement_period_end": end.isoformat() if end else None,

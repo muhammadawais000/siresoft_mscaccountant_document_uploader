@@ -17,12 +17,13 @@ from django.utils import timezone
 from document_intake.conf import intake_settings
 from document_intake.extraction import bank_processor, parsing
 from document_intake.extraction import statement_processor as processor
-from document_intake.extraction.schemas import REVIEWER_KEYS, family
+from document_intake.extraction.schemas import OPTIONAL_KEYS, REVIEWER_KEYS, family
 from document_intake.models import (
     DocType,
     ExtractedField,
     ExtractedLine,
     ExtractionResult,
+    FieldStatus,
     ValidationIssue,
 )
 from document_intake.validators import (
@@ -35,9 +36,10 @@ from document_intake.validators import (
 )
 from document_intake.validators.types import Sev
 
-from . import card_statement
+from . import card_statement, journal, same_value
 
 IssueKey = tuple[str, str, int | None, str]
+EXCLUDED_REASON = "Excluded by operator (same-value decision)."
 
 
 def rule_config() -> RuleConfig:
@@ -74,6 +76,8 @@ def line_input(row: ExtractedLine, doc_type: str) -> LineInput:
         balance=row.balance,
         tax=row.tax,
         posting_date=row.posting_date,
+        quantity=row.quantity,
+        unit_price=row.unit_price,
     )
     if doc_type == DocType.CREDIT_CARD_STATEMENT:
         line.problems = parsing.card_line_problems(line)
@@ -210,6 +214,22 @@ def extraction_issues(data: Mapping[str, Any]) -> list[Issue]:
     return issues
 
 
+def classification_issues(classification: Mapping[str, Any]) -> list[Issue]:
+    """The model's document type, when the document's words point to another type."""
+    suggested = str(classification.get("words_suggest") or "")
+    if not suggested:
+        return []
+    label = dict(DocType.choices).get(suggested, suggested).lower()
+    return [
+        Issue(
+            "classification_unsure",
+            Sev.WARNING,
+            f"The document type was detected by the model, but the document's words look more "
+            f"like a {label}. Check the type; reprocess with the right type if it is wrong.",
+        )
+    ]
+
+
 def _key(issue: Issue | ValidationIssue) -> IssueKey:
     return (issue.rule_code, issue.field_key or "", issue.line_no, issue.message)
 
@@ -221,9 +241,12 @@ def validate_result(result: ExtractionResult) -> list[ValidationIssue]:
     # Soft-deleted lines are excluded; receipts are needed by the card report.
     line_rows = list(result.lines.prefetch_related("receipts"))
     fields = {row.key: field_input(row) for row in field_rows}
-    lines = [line_input(row, doc_type) for row in line_rows]
+    # Same-value entries (section 8): the operator's decisions say which lines are left out.
+    same_value.sync(result, same_value.find(result, fields, line_rows), line_rows)
+    kept_rows = [row for row in line_rows if not row.excluded_by_operator]
+    lines = [line_input(row, doc_type) for row in kept_rows]
 
-    report = card_statement.build_report(result, field_rows, line_rows)
+    report = card_statement.build_report(result, field_rows, kept_rows)
     found = validate(doc_type, fields, lines, rule_config(), check_balance=report is None)
     if report is not None:
         removed = result.structured_data.get("removed_rows") or []
@@ -234,7 +257,17 @@ def validate_result(result: ExtractionResult) -> list[ValidationIssue]:
         found += bank_totals(result.structured_data, lines)
     if family(doc_type) == "statement":
         found += extraction_issues(result.structured_data)
-    field_status, line_status = derive_statuses(fields, lines, found, reviewer_keys=REVIEWER_KEYS)
+    found += classification_issues(result.classification or {})
+    found += journal.journal_issues(
+        doc_type,
+        fields,
+        lines,
+        rule_config().tolerance,
+        company_name=result.document.company_name,
+    )
+    field_status, line_status = derive_statuses(
+        fields, lines, found, reviewer_keys=REVIEWER_KEYS | OPTIONAL_KEYS
+    )
 
     with transaction.atomic():
         existing = {_key(issue): issue for issue in result.issues.all()}
@@ -265,6 +298,9 @@ def validate_result(result: ExtractionResult) -> list[ValidationIssue]:
             field_rows, ["status", "status_reason", "normalized_value"]
         )
         for line in line_rows:
+            if line.excluded_by_operator:
+                line.status, line.status_reason = FieldStatus.OK, EXCLUDED_REASON
+                continue
             state = line_status[line.line_no]
             line.status, line.status_reason = state.status, state.reason[:255]
         ExtractedLine.objects.bulk_update(line_rows, ["status", "status_reason"])

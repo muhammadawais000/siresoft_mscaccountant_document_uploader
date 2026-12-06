@@ -21,7 +21,7 @@ from django.db.models import Max
 
 from document_intake.conf import intake_settings
 from document_intake.exceptions import DocumentTooLarge, ExtractionError, InvalidTransition
-from document_intake.extraction import parsing, prompts, quality, schemas, sources
+from document_intake.extraction import parsing, prompts, quality, schemas, sources, type_evidence
 from document_intake.models import (
     AuditAction,
     DocType,
@@ -234,6 +234,10 @@ def _store(
     currency = str(intake_settings.DEFAULT_CURRENCY)
     field_rows = parsing.build_fields(doc_type, data, currency)
     line_rows = parsing.build_lines(doc_type, data)
+    # Section 3, step 3: the type and how sure it is, from the document's own words.
+    classification = type_evidence.evidence(
+        doc_type, prepared.checking_text, chosen_by_operator=not detected
+    ).as_dict()
 
     with transaction.atomic():
         locked = Document.objects.select_for_update().filter(pk=document.pk).first()
@@ -256,6 +260,7 @@ def _store(
             model_name=model_name,
             prompt_version=prompts.PROMPT_VERSION,
             duration_ms=duration_ms,
+            classification=classification,
         )
         ExtractedField.objects.bulk_create(
             ExtractedField(
@@ -284,6 +289,8 @@ def _store(
                 auth_number=row.auth_number,
                 card_last4=row.card_last4,
                 pre_tax=row.pre_tax,
+                quantity=row.quantity,
+                unit_price=row.unit_price,
                 page=row.page,
                 raw=row.raw,
             )

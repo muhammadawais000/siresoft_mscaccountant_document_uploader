@@ -1,0 +1,90 @@
+{% load intake_ui %}
+{% comment %}
+  Same-value entries (specification, section 8): the operator chooses what to keep.
+  No answer is selected by default. Each answer POSTs and the panels come back re-checked.
+  Only this document's entries can be excluded here; another document's entry opens there.
+{% endcomment %}
+<section class="panel same-value" aria-labelledby="same-value-title">
+  <div class="panel__header">
+    <h2 class="panel__title" id="same-value-title">Same-value entries</h2>
+    <span class="field__hint">
+      {% if same_value_open %}{{ same_value_open }} question{{ same_value_open|pluralize }} to answer before approval{% else %}All answered{% endif %}
+    </span>
+  </div>
+  {% for q in same_value %}
+  <form class="same-value__item{% if q.decision.open %} is-open{% endif %}" id="same-value-{{ q.pk }}"
+        hx-post="{% url 'document_intake:decide-same-value' document.pk q.pk %}">
+    <p class="same-value__message">
+      <span class="badge {% if q.decision.strong %}badge--err{% else %}badge--warn{% endif %}">{{ q.kind }}</span>
+      {{ q.message }}
+      <span class="field__hint">{{ q.decision_id }}</span>
+    </p>
+    <div class="table-wrap">
+      {% if q.two %}
+      {# Two entries side by side, as on paper (section 8.3). #}
+      <table class="data-table same-value__table">
+        <thead><tr><th scope="col"><span class="visually-hidden">Item</span></th>
+          {% for e in q.entries %}<th scope="col">Entry {{ e.letter }}{% if e.this_document %} <span class="field__hint">(this document)</span>{% endif %}</th>{% endfor %}
+        </tr></thead>
+        <tbody>
+          <tr><th scope="row">Date</th>{% for e in q.entries %}<td>{{ e.date|default:"—" }}</td>{% endfor %}</tr>
+          <tr><th scope="row">Description</th>{% for e in q.entries %}<td>{{ e.description|default:"—" }}</td>{% endfor %}</tr>
+          <tr><th scope="row">Amount</th>{% for e in q.entries %}<td class="num">{{ e.amount|money }}</td>{% endfor %}</tr>
+          <tr><th scope="row">Side</th>{% for e in q.entries %}<td>{{ e.side_label|default:"—" }}</td>{% endfor %}</tr>
+          <tr><th scope="row">Source</th>{% for e in q.entries %}<td>{{ e.source }}{% if e.link %} · <a href="{{ e.link }}" target="_blank" rel="noopener">{% if e.this_document %}View page{% else %}Open document{% endif %}</a>{% endif %}</td>{% endfor %}</tr>
+          <tr><th scope="row">Reference</th>{% for e in q.entries %}<td>{{ e.reference|default:"—" }}</td>{% endfor %}</tr>
+          {% if not q.decision.open %}
+          <tr><th scope="row">Decision</th>{% for e in q.entries %}<td>{% if e.excluded %}<span class="badge">Excluded by operator</span>{% else %}Kept{% endif %}</td>{% endfor %}</tr>
+          {% endif %}
+        </tbody>
+      </table>
+      {% else %}
+      {# Three or more: tick the ones to keep (section 8.4). #}
+      <table class="data-table same-value__table">
+        <thead><tr>
+          <th scope="col">Keep</th><th scope="col">Entry</th><th scope="col">Date</th><th scope="col">Description</th>
+          <th scope="col" class="num">Amount</th><th scope="col">Source</th><th scope="col">Reference</th>
+        </tr></thead>
+        <tbody>
+          {% for e in q.entries %}
+          <tr>
+            <td>
+              {% if e.this_document %}
+              <input type="checkbox" name="keep" value="{{ e.key }}" id="keep-{{ q.pk }}-{{ e.key }}"
+                     aria-label="Keep entry {{ e.letter }}" {% if e.kept and not q.decision.open %}checked{% endif %}
+                     {% if not q.editable %}disabled{% endif %}>
+              {% else %}<span title="Kept: it belongs to another document">✓</span>{% endif %}
+            </td>
+            <td>{{ e.letter }}{% if e.excluded and not q.decision.open %} <span class="badge">Excluded by operator</span>{% endif %}</td>
+            <td>{{ e.date|default:"—" }}</td><td>{{ e.description|default:"—" }}</td>
+            <td class="num">{{ e.amount|money }}</td>
+            <td>{{ e.source }}{% if e.link %} · <a href="{{ e.link }}" target="_blank" rel="noopener">{% if e.this_document %}View page{% else %}Open document{% endif %}</a>{% endif %}</td>
+            <td>{{ e.reference|default:"—" }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+      {% endif %}
+    </div>
+    {% if q.balance_note %}<p class="field__hint same-value__balance">{{ q.balance_note }}</p>{% endif %}
+    {% if not q.decision.open %}
+    <p class="field__hint">
+      {{ q.decision.get_choice_display }} — {{ q.decision.decided_by|default:"" }}, {{ q.decision.decided_at|date:"Y-m-d H:i" }}{% if q.decision.balance_check_after_choice %} · Balance check: {{ q.decision.balance_check_after_choice }}{% endif %}
+    </p>
+    {% elif q.decision.status == "review_later" %}
+    <p class="field__hint">Held for later review: the document cannot be approved until a choice is made.</p>
+    {% endif %}
+    {% if q.editable %}
+    <div class="same-value__actions">
+      {% for c in q.choices %}
+      <button class="btn btn--sm" type="submit" name="choice" value="{{ c.value }}" id="choose-{{ q.pk }}-{{ c.value }}"
+              {% if not c.allowed %}disabled title="That entry is in another document: open it to exclude it there."{% endif %}>{{ c.label }}</button>
+      {% endfor %}
+      {% if q.decision.open %}
+      <button class="btn btn--sm btn--ghost" type="submit" name="choice" value="review_later" id="choose-{{ q.pk }}-later">Review later</button>
+      {% endif %}
+    </div>
+    {% endif %}
+  </form>
+  {% endfor %}
+</section>

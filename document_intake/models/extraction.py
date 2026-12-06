@@ -29,6 +29,8 @@ class ExtractionResult(TimeStampedModel):
     model_name = models.CharField(max_length=128)
     prompt_version = models.CharField(max_length=32)
     duration_ms = models.PositiveIntegerField(null=True, blank=True)
+    # The document type and how sure it is ("extraction/type_evidence.py").
+    classification = models.JSONField(default=dict, blank=True)
 
     class Meta:
         ordering = ("document", "-version")
@@ -96,6 +98,12 @@ class ExtractedLine(SoftDeleteModel):
     pre_tax = money_field()
     page = models.PositiveSmallIntegerField(null=True, blank=True)
     category = models.CharField(max_length=128, blank=True, default="")
+    # Receipt and invoice items: quantity x unit price = amount (the line total).
+    quantity = models.DecimalField(max_digits=14, decimal_places=4, null=True, blank=True)
+    unit_price = models.DecimalField(max_digits=14, decimal_places=4, null=True, blank=True)
+    # Set only by an operator's same-value decision (services/same_value.py): the line is
+    # kept for audit but left out of totals, checks, journal entries and exports.
+    excluded_by_operator = models.BooleanField(default=False)
     status = models.CharField(max_length=16, choices=FieldStatus.choices, default=FieldStatus.OK)
     status_reason = models.CharField(max_length=255, blank=True, default="")
     raw = models.JSONField(default=dict, blank=True)

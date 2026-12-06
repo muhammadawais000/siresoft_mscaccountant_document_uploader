@@ -67,6 +67,8 @@ class LineForm(forms.Form):
     transaction_number = forms.CharField(required=False, max_length=64)
     card_last4 = forms.RegexField(r"^\d{4}$", required=False)
     pre_tax = _money()
+    quantity = forms.DecimalField(max_digits=14, decimal_places=4, required=False)
+    unit_price = forms.DecimalField(max_digits=14, decimal_places=4, required=False)
     # Card tables: one amount per row, positive in its own table. A minus moves the row to
     # the other table.
     charge = _money()

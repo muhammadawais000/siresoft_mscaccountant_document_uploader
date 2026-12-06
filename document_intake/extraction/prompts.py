@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from document_intake.models import DocType
 
-PROMPT_VERSION = "2026-12-05.1"
+PROMPT_VERSION = "2026-12-06.1"
 
 SYSTEM_PROMPT = """You extract data from Canadian accounting documents for a bookkeeper.
 Rules:
@@ -55,7 +55,8 @@ BANK_PAGE_TASK = (
     "the description and the balance.\n"
     "- Not transactions: totals (TOTAL AMOUNT - DEBITS, Closing totals, number of items), "
     "column headers, service charge breakdowns, cheque images, messages and notes.\n"
-    "- summary: what this page prints: institution, last 4 digits of the account, currency, "
+    "- summary: what this page prints: institution, account_holder (the name in the address "
+    "block), last 4 digits of the account, currency, "
     "period_start and period_end as YYYY-MM-DD, opening_balance, closing_balance, "
     "total_debits and total_credits (with their counts) as printed. null when not printed."
 )
@@ -80,15 +81,25 @@ STATEMENT_RULES = (
 
 TASK_PROMPTS: dict[str, str] = {
     DocType.RECEIPT: (
-        "This is a receipt. Extract the vendor, date, subtotal, each tax shown "
-        "(GST, HST, PST separately, as printed), total, payment method and the line items."
+        "This is a receipt. Extract the vendor (merchant), its tax or GST/HST number if "
+        "printed (vendor_tax_id), the receipt number (invoice_number), date, subtotal, discount, "
+        "each tax shown (GST, HST, PST separately, as printed), tip or service charge, total, "
+        "payment method (cash, debit or credit card with its last 4 digits only) and the line "
+        "items. For each line item: description, quantity, unit_price and amount (the line "
+        "total), as printed; null when not printed. Write a discount as a positive amount."
     ),
     DocType.INVOICE: (
-        "This is a supplier invoice or bill. Extract the vendor, invoice number, invoice date, "
-        "due date, subtotal, each tax shown (GST, HST, PST separately), total and line items."
+        "This is an invoice or bill. Extract the seller (vendor_name) and its tax or GST/HST "
+        "number (vendor_tax_id), the Bill To name (buyer_name), invoice number, invoice date, "
+        "due date, PO number, payment terms (for example Net 30), subtotal, discount, each tax "
+        "shown (GST, HST, PST separately), shipping or other charges, total, amount paid and "
+        "balance due, payment details printed in the footer (payment_instructions), and the "
+        "line items with description, quantity, unit_price (rate) and amount. Null when not "
+        "printed. Write a discount as a positive amount."
     ),
     DocType.BANK_STATEMENT: (
-        "This is a bank statement. Extract the institution, last 4 digits of the account, the "
+        "This is a bank statement. Extract the institution, the account holder's name, last 4 "
+        "digits of the account, the "
         "statement period, opening and closing balance, and every transaction in order. "
         "Money leaving the account is a debit; money coming in is a credit." + STATEMENT_RULES
     ),
