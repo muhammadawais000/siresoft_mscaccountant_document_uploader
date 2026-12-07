@@ -81,6 +81,17 @@ class Document(SoftDeleteModel):
         related_name="duplicates",
     )
 
+    # A file with several invoices or receipts is split: each part is its own document.
+    split_from = models.ForeignKey(
+        "self",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="parts",
+    )
+    source_first_page = models.PositiveIntegerField(null=True, blank=True)
+    source_last_page = models.PositiveIntegerField(null=True, blank=True)
+
     doc_type = models.CharField(max_length=32, choices=DocType.choices, default=DocType.AUTO)
     detected_doc_type = models.CharField(
         max_length=32, choices=DocType.choices, blank=True, default=""
@@ -135,6 +146,14 @@ class Document(SoftDeleteModel):
         if self.doc_type == DocType.AUTO:
             return self.detected_doc_type
         return self.doc_type
+
+    @property
+    def source_pages(self) -> str:
+        """ "page 2" or "pages 2-3" of the file this part was split from; "" otherwise."""
+        first, last = self.source_first_page, self.source_last_page
+        if first is None:
+            return ""
+        return f"page {first}" if last in (None, first) else f"pages {first}-{last}"
 
     def latest_result(self) -> Any:
         return self.results.order_by("-version").first()

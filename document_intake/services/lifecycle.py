@@ -7,6 +7,9 @@
                                     ▼  │
                              needs_clarification
 
+``processing ──> split``: one file held several invoices or receipts; each part is now a
+document of its own (``split_from``) and the file is kept as it was uploaded.
+
 ``uploaded`` means "queued for extraction"; reprocessing returns a document there.
 Extraction output is never approved automatically: only ``approve`` (a person) moves a
 document to ``approved``. Every change is locked, validated and written to the audit log.
@@ -38,7 +41,7 @@ S = DocumentStatus
 
 ALLOWED: dict[str, frozenset[str]] = {
     S.UPLOADED: frozenset({S.PROCESSING, S.FAILED}),
-    S.PROCESSING: frozenset({S.PROCESSING, S.NEEDS_REVIEW, S.FAILED}),
+    S.PROCESSING: frozenset({S.PROCESSING, S.NEEDS_REVIEW, S.FAILED, S.SPLIT}),
     S.NEEDS_REVIEW: frozenset(
         {S.APPROVED, S.REJECTED, S.NEEDS_CLARIFICATION, S.DUPLICATE, S.UPLOADED}
     ),
@@ -48,6 +51,8 @@ ALLOWED: dict[str, frozenset[str]] = {
     S.REJECTED: frozenset(),
     S.DUPLICATE: frozenset({S.UPLOADED, S.REJECTED}),
     S.FAILED: frozenset({S.UPLOADED, S.REJECTED}),
+    # Its parts are documents of their own; the file itself is kept as it was uploaded.
+    S.SPLIT: frozenset(),
 }
 
 # Statuses in which the extracted data may still be edited by a reviewer.
@@ -204,6 +209,7 @@ DELETABLE = frozenset(
         S.REJECTED,
         S.DUPLICATE,
         S.FAILED,
+        S.SPLIT,
     }
 )
 

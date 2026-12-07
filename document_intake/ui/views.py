@@ -226,7 +226,9 @@ def refresh_page() -> HttpResponse:
 def document_list(request: HttpRequest) -> HttpResponse:
     """The list page. HTMX asks for it again to filter, sort, page and poll."""
     form = FilterForm(request.GET)
-    documents = query.filter_documents(access.visible_documents(request.user), form.filters())
+    documents = query.filter_documents(
+        access.visible_documents(request.user), form.filters()
+    ).select_related("split_from")
     page = Paginator(query.with_issue_counts(documents), PAGE_SIZE).get_page(
         request.GET.get("page")
     )
@@ -234,6 +236,8 @@ def document_list(request: HttpRequest) -> HttpResponse:
     for doc in page:
         doc.type_label = type_labels.get(doc.effective_doc_type or doc.doc_type, "")  # type: ignore[attr-defined]
         doc.can_delete = lifecycle.can_delete(doc.status)  # type: ignore[attr-defined]
+        if doc.status == DocumentStatus.SPLIT:
+            doc.part_count = Document.objects.filter(split_from=doc).count()  # type: ignore[attr-defined]
     context = {
         "page": page,
         "form": form,
@@ -603,6 +607,9 @@ def document_review(request: HttpRequest, pk: Any) -> HttpResponse:
             can_reprocess=can_review and document.status in CAN_REJECT,
             can_export=can_review and document.status in export.EXPORTABLE,
             can_delete=lifecycle.can_delete(document.status),
+            split_parts=list(
+                Document.objects.filter(split_from=document).order_by("source_first_page")
+            ),
         )
     )
     return render(request, "document_intake/document_review.html", context)

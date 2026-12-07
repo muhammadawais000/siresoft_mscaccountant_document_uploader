@@ -279,6 +279,9 @@ DEFAULTS: dict[str, Any] = {
     "FEATURE_DUPLICATE_DETECTION": True,
     # Exact duplicates go straight to status "duplicate" and are not sent to the model.
     "SKIP_EXTRACTION_FOR_DUPLICATES": True,
+    # A PDF with several invoices or receipts (one after another, each with its own total)
+    # is split into one document per invoice before extraction (extraction/page_split.py).
+    "SPLIT_MULTI_DOCUMENT_PDFS": True,
 }
 
 

@@ -45,6 +45,9 @@ class DocumentSerializer(serializers.ModelSerializer[Document]):
         read_only=True
     )
     effective_doc_type = serializers.CharField(read_only=True)
+    split_from: serializers.PrimaryKeyRelatedField[Any] = serializers.PrimaryKeyRelatedField(
+        read_only=True
+    )
     open_issues = serializers.SerializerMethodField()
     open_errors = serializers.SerializerMethodField()
 
@@ -72,6 +75,9 @@ class DocumentSerializer(serializers.ModelSerializer[Document]):
             "created_at",
             "updated_at",
             "company_name",
+            "split_from",
+            "source_first_page",
+            "source_last_page",
         )
         read_only_fields = fields
 

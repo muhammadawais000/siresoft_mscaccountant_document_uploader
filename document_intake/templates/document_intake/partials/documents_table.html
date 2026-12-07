@@ -23,6 +23,7 @@
           </th>
           <th scope="col">File</th>
           <th scope="col">Type</th>
+          <th scope="col" class="num">Date</th>
           <th scope="col">Status</th>
           <th scope="col" class="num">Uploaded</th>
           <th scope="col" class="num">Open errors</th>
@@ -52,9 +53,15 @@
               <span class="data-table__sub">{{ doc.error_message }}</span>
             {% elif doc.duplicate_of_id %}
               <span class="data-table__sub">Same file as an earlier upload</span>
+            {% elif doc.status == "split" %}
+              <span class="data-table__sub">{{ doc.part_count }} document{{ doc.part_count|pluralize }} found in this file, each listed on its own</span>
+            {% elif doc.split_from_id %}
+              <span class="data-table__sub">{{ doc.source_pages|capfirst }} of {{ doc.split_from.original_filename }}</span>
             {% endif %}
           </td>
           <td>{{ doc.type_label }}</td>
+          {# The document's own date (invoice date, statement date or period end), once read. #}
+          <td class="num">{{ doc.document_date|default:"—" }}</td>
           <td><span class="badge badge--{{ doc.status|tone }}">{{ doc.get_status_display }}</span></td>
           <td class="num">{{ doc.created_at|date:"M j, Y, H:i" }}</td>
           <td class="num">
@@ -84,7 +91,7 @@
         </tr>
         {% empty %}
         <tr>
-          <td colspan="7">
+          <td colspan="8">
             <div class="empty">
               {% if filtered %}
                 <div class="empty__title">No documents match these filters</div>

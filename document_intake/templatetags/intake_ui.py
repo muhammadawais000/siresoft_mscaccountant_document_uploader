@@ -16,6 +16,7 @@ STATUS_TONES = {
     "approved": "ok",
     "exported": "ok",
     "failed": "err",
+    "split": "info",
 }
 
 

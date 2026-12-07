@@ -613,7 +613,8 @@ def test_the_documents_list_shows_only_open_errors(ui_client, user) -> None:
     assert "Open errors" in html
     assert "Open issues" not in html
     cells = {
-        doc.pk: html.split(str(doc.pk), 1)[1].split('class="num">', 3)[2].split("</td>", 1)[0]
+        # Columns with numbers: Date, Uploaded, Open errors.
+        doc.pk: html.split(str(doc.pk), 1)[1].split('class="num">', 4)[3].split("</td>", 1)[0]
         for doc in (errors, warnings)
     }
     assert "1 error" in cells[errors.pk]

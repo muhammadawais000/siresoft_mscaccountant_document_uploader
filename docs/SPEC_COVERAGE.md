@@ -22,7 +22,7 @@ No document leaves the server: only Ollama on the same machine is called.
 
 | Step | Here |
 |---|---|
-| 1 Upload | `services/upload.py`: stored with an id and its SHA-256. |
+| 1 Upload | `services/upload.py`: stored with an id and its SHA-256. A PDF that holds several invoices or receipts (each with its own total) is split before extraction, one document per invoice: see below. |
 | 2 Digital or scanned | `extraction/sources.py`: text layer, else OCR. |
 | 3 Classify, **with confidence** | The model names the type; `extraction/type_evidence.py` gives a confidence from the document's own words (1.0 chosen by a person, 0.9 words agree, 0.75 tie, 0.5 no text, 0.4 words disagree, which also adds the warning `classification_unsure`). Stored in `ExtractionResult.classification`; shown next to the type. It is evidence, not a model probability. |
 | 4 Extract | One schema per type. |
@@ -31,6 +31,19 @@ No document leaves the server: only Ollama on the same machine is called.
 | 7 Duplicate check | Section 8 below. |
 | 8 Review screen | Sections 4–7 below. |
 | 9 Export | Section 10 below. |
+
+**Several invoices in one file** (`extraction/page_split.py`, `services/splitting.py`). Seen
+at a client: four supplier invoices scanned into one PDF. Once the pages are read (PDF text
+or OCR) and the type is a receipt or invoice, the pages are grouped without the model: a
+document ends on a page that prints a total with its amount, and the next page starts a
+new one when it has an invoice or receipt heading, is not "Page 2 of 3" or "continued", and
+does not repeat the previous page's invoice number. Pages without a total of their own
+(terms on the back) stay with the document before them. With two or more groups, each
+becomes a document of its own ("supplier invoices (page 2).pdf", `split_from`,
+`source_first_page`, `source_last_page`) and is read alone; the file keeps its pages and
+gets the status **Split into documents**. The list shows every part with its own date
+(invoice date, statement date or period end, in the new **Date** column). Off with
+`INTAKE_SPLIT_MULTI_DOCUMENT_PDFS=false`.
 
 **3.1 Two views of debit and credit.** The review screen shows the statement as printed; the
 proposed journal entries (`services/journal.py`) are in the company's books: money into the
@@ -176,6 +189,7 @@ specification says.
 | `INTAKE_SAME_VALUE_CHECK` | true | the section 8 rule |
 | `INTAKE_SAME_VALUE_DATE_WINDOW_DAYS` | 7 | cross-document window |
 | `INTAKE_SAME_VALUE_OPPOSITE_SIDES` | false | also flag one out and one in |
+| `INTAKE_SPLIT_MULTI_DOCUMENT_PDFS` | true | one document per invoice in a multi-invoice PDF |
 
 ## Tests
 

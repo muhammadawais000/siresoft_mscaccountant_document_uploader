@@ -21,6 +21,8 @@ class DocumentStatus(models.TextChoices):
     REJECTED = "rejected", "Rejected"
     DUPLICATE = "duplicate", "Duplicate"
     FAILED = "failed", "Failed"
+    # One file that held several invoices or receipts: each became its own document.
+    SPLIT = "split", "Split into documents"
 
 
 class ExtractionMethod(models.TextChoices):
@@ -54,3 +56,4 @@ class AuditAction(models.TextChoices):
     EXPORT = "export", "Export"
     DELETE = "delete", "Soft delete"
     SAME_VALUE = "same_value", "Same-value decision"
+    SPLIT = "split", "Split into documents"

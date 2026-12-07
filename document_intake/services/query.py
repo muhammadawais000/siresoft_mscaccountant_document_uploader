@@ -4,10 +4,30 @@ from __future__ import annotations
 
 from typing import Any
 
-from django.db.models import Count, IntegerField, OuterRef, QuerySet, Subquery
+from django.db.models import (
+    Case,
+    CharField,
+    Count,
+    IntegerField,
+    OuterRef,
+    QuerySet,
+    Subquery,
+    Value,
+    When,
+)
 from django.db.models.functions import Coalesce
 
-from document_intake.models import Document, ExtractionResult, Severity, ValidationIssue
+from document_intake.models import (
+    Document,
+    ExtractedField,
+    ExtractionResult,
+    Severity,
+    ValidationIssue,
+)
+
+# The date shown for a document in the list: an invoice's or receipt's date, a card
+# statement's date, else the end of a statement's period.
+DOCUMENT_DATE_KEYS = ("invoice_date", "statement_date", "statement_period_end")
 
 
 def filter_documents(queryset: QuerySet[Document], filters: dict[str, Any]) -> QuerySet[Document]:
@@ -47,4 +67,25 @@ def with_issue_counts(queryset: QuerySet[Document]) -> QuerySet[Document]:
         )
         return Coalesce(Subquery(counted, output_field=IntegerField()), 0)
 
-    return queryset.annotate(open_issues=count(), open_errors=count(severity=Severity.ERROR))
+    return queryset.annotate(
+        open_issues=count(),
+        open_errors=count(severity=Severity.ERROR),
+        document_date=_document_date(),
+    )
+
+
+def _document_date() -> Subquery:
+    """The latest result's date (``DOCUMENT_DATE_KEYS``, first found), as YYYY-MM-DD."""
+    order = Case(
+        *[When(key=key, then=Value(i)) for i, key in enumerate(DOCUMENT_DATE_KEYS)],
+        output_field=IntegerField(),
+    )
+    found = (
+        ExtractedField.objects.filter(
+            result=OuterRef("latest_result_id"), key__in=DOCUMENT_DATE_KEYS
+        )
+        .exclude(normalized_value="")
+        .order_by(order)
+        .values("normalized_value")[:1]
+    )
+    return Subquery(found, output_field=CharField())

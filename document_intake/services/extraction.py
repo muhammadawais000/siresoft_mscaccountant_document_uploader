@@ -43,7 +43,15 @@ from document_intake.models import (
 from document_intake.providers.base import ExtractionProvider, ModelRequest, get_provider
 from document_intake.signals import document_extracted
 
-from . import audit, bank_extraction, card_extraction, lifecycle, receipts, validation
+from . import (
+    audit,
+    bank_extraction,
+    card_extraction,
+    lifecycle,
+    receipts,
+    splitting,
+    validation,
+)
 from .model_calls import RecordingProvider
 
 logger = logging.getLogger(__name__)
@@ -198,6 +206,12 @@ def _extract(
     detected = ""
     if doc_type == DocType.AUTO:
         detected = doc_type = classify(provider, prepared)
+
+    # Several invoices or receipts in one PDF: each becomes its own document, read alone.
+    parts = splitting.parts_of(document, doc_type, prepared.checking_text)
+    if parts:
+        splitting.split_document(document, data, parts, detected)
+        return None
 
     # Statements record every model call: why, which page, how long, tokens.
     record = quality.ExtractionRecord(primary="pdf_text")

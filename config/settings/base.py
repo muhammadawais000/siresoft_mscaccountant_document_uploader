@@ -227,6 +227,8 @@ if env.str("INTAKE_PADDLE_OCR_MKLDNN", default=""):
 for _key, _var in (
     ("SAME_VALUE_CHECK", "INTAKE_SAME_VALUE_CHECK"),
     ("SAME_VALUE_OPPOSITE_SIDES", "INTAKE_SAME_VALUE_OPPOSITE_SIDES"),
+    # One PDF holding several invoices or receipts becomes one document per invoice.
+    ("SPLIT_MULTI_DOCUMENT_PDFS", "INTAKE_SPLIT_MULTI_DOCUMENT_PDFS"),
 ):
     if env.str(_var, default=""):
         DOCUMENT_INTAKE[_key] = env.bool(_var)

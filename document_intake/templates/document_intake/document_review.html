@@ -87,6 +87,13 @@
 </div>
 
 <div class="stack">
+  {% if document.split_from_id %}
+    <div class="notice notice--info">
+      {{ document.source_pages|capfirst }} of
+      <a href="{% url 'document_intake:document-review' document.split_from_id %}">{{ document.split_from.original_filename }}</a>,
+      a file that held several documents.
+    </div>
+  {% endif %}
   {% if in_progress %}
     {# Ask every few seconds. "204 No Content" = still running; when done the server reloads the page. #}
     <div class="notice notice--info" role="status"
@@ -96,6 +103,16 @@
     </div>
   {% elif document.status == "failed" %}
     <div class="notice notice--err">Extraction failed: {{ document.error_message|default:"unknown reason" }}.{% if can_review %} Fix the cause and choose Reprocess.{% endif %}</div>
+  {% elif document.status == "split" %}
+    <div class="notice notice--info">
+      This file holds {{ split_parts|length }} separate documents. Each was made a document of
+      its own and is reviewed on its own:
+      <ul>
+        {% for part in split_parts %}
+        <li><a href="{% url 'document_intake:document-review' part.pk %}">{{ part.original_filename }}</a> ({{ part.get_status_display|lower }})</li>
+        {% endfor %}
+      </ul>
+    </div>
   {% elif document.status == "duplicate" %}
     <div class="notice notice--warn">
       This file is a duplicate of an earlier upload.

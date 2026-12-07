@@ -8,7 +8,7 @@ import os
 import re
 import subprocess
 from collections import deque
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Any
@@ -359,6 +359,24 @@ def render_pdf_pages(data: bytes) -> list[bytes]:
         return images
     finally:
         pdf.close()
+
+
+def pdf_pages(data: bytes, pages: Sequence[int]) -> bytes:
+    """A new PDF of the given pages (numbered from 1), copied as they are: text layer and
+    scanned images unchanged."""
+    try:
+        source = pdfium.PdfDocument(data)
+    except pdfium.PdfiumError as exc:
+        raise ExtractionError("The PDF is encrypted or cannot be read.") from exc
+    target = pdfium.PdfDocument.new()
+    try:
+        target.import_pages(source, [page - 1 for page in pages])
+        out = io.BytesIO()
+        target.save(out)
+        return out.getvalue()
+    finally:
+        target.close()
+        source.close()
 
 
 def load_image(data: bytes) -> list[bytes]:
