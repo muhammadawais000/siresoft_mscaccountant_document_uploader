@@ -21,7 +21,15 @@ from django.db.models import Max
 
 from document_intake.conf import intake_settings
 from document_intake.exceptions import DocumentTooLarge, ExtractionError, InvalidTransition
-from document_intake.extraction import parsing, prompts, quality, schemas, sources, type_evidence
+from document_intake.extraction import (
+    invoice_text,
+    parsing,
+    prompts,
+    quality,
+    schemas,
+    sources,
+    type_evidence,
+)
 from document_intake.models import (
     AuditAction,
     DocType,
@@ -206,7 +214,15 @@ def _extract(
         response = provider.complete_json(
             _request(prepared, task, schemas.SCHEMA_FOR_TYPE[doc_type])
         )
-        extracted, model_name = response.data, response.model_name
+        extracted, model_name = dict(response.data), response.model_name
+        if doc_type in (DocType.RECEIPT, DocType.INVOICE):
+            # A subtotal the document does not print (the model copied the total) is set
+            # aside before anything is stored or checked.
+            invoice_text.check_subtotal(
+                extracted,
+                prepared.checking_text,
+                digital=prepared.method == ExtractionMethod.PDF_TEXT,
+            )
     duration_ms = int((time.monotonic() - started) * 1000)
 
     return _store(

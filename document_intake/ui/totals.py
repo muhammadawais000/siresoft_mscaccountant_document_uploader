@@ -82,6 +82,17 @@ def receipt_rows(fields: dict[str, str], lines: list[Any]) -> list[dict[str, Any
     total = to_decimal(fields.get("total"))
     taxes = _sum(to_decimal(fields.get(key)) for key in ("gst", "hst", "pst"))
     line_sum = _sum(line.amount for line in lines) if lines else None
+    if subtotal is None and lines and all(line.amount is not None for line in lines):
+        # No subtotal (not printed, or set aside): the line items stand in for it.
+        from_lines = _sum(line.amount for line in lines) + taxes
+        return [
+            _row("Line items", line_sum),
+            {**_row("Subtotal on document", None), "text": "Not printed \u2013 line items used"},
+            _row("Taxes (GST + HST + PST)", taxes, "+"),
+            _row("Calculated total", from_lines, "=", total=True),
+            _row("Total on document", total),
+            _check("Difference", from_lines, total),
+        ]
     computed = None if subtotal is None else subtotal + taxes
     return [
         _row("Line items", line_sum),

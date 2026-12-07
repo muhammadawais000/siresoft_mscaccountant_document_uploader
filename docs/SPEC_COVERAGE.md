@@ -74,6 +74,16 @@ A foreign-currency purchase is posted at the converted amount the statement show
   company's own name, given at upload ("Company name", optional; API `company_name`),
   found in the Bill To block (a bill to us) or in the seller block (our sales invoice);
   else a supplier bill is assumed and a warning (`invoice_direction_assumed`) says so.
+- **Subtotal not printed** (`extraction/invoice_text.py`). Some invoices print only the
+  items, the tax and the total; the model then tends to copy the total into the subtotal,
+  and every total check fails. Right after the model answers, its subtotal is left blank
+  when it does not fit the other figures and either the PDF's own text has no subtotal
+  label (digital PDFs only) or it equals the total while the items plus tax give the
+  total (scans too). A subtotal that fits is always kept. What the model said is kept in
+  `structured_data["subtotal_check"]`, and a note (`subtotal_not_printed`, info) says so on
+  the review page; typing a subtotal replaces it. Without a subtotal, the Totals check uses
+  the line items, the tax rate is checked against them, and the journal posts total less
+  tax. Applies to new extractions: reprocess an older document to use it.
 - Journal (7.2): supplier bill Debit expense + Input Tax, Credit Accounts Payable; sales
   invoice Debit Accounts Receivable, Credit Revenue + Output Tax. Payments of invoices come
   from the bank statement lines.
@@ -129,6 +139,8 @@ total, not separate postings (two coffees of 3.50 are not duplicates).
 | Bank: rows against printed totals / counts | `bank_totals_mismatch` | Error (warning when the totals were read from a scan) |
 | Card: previous − payments + charges = new | card summary check | Error |
 | Receipt / invoice: subtotal − discount + tax + tip + shipping = total | `total_mismatch` | Error |
+| Receipt / invoice without a subtotal: line items − discount + tax + tip + shipping = total | `total_from_lines_mismatch` | Warning |
+| Receipt / invoice: an amount not in the PDF text or OCR | `value_not_in_text` | Warning |
 | Receipt: qty × unit price = line total | `line_arithmetic_mismatch` | Warning on the line |
 | Invoice: total − amount paid = balance due | `balance_due_mismatch` | Warning |
 | All: journal debits = credits | `journal_unbalanced` | Error |

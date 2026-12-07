@@ -120,6 +120,36 @@ def amounts_not_in_text(
     return issues
 
 
+def subtotal_set_aside(data: Mapping[str, Any], fields: Mapping[str, FieldInput]) -> list[Issue]:
+    """Say so when extraction set the model's subtotal aside (``invoice_text``) and the
+    field is still blank: the reviewer sees what the model said and what is used instead."""
+    check = data.get("subtotal_check") or {}
+    item = fields.get("subtotal")
+    if not check or (item is not None and not item.is_blank):
+        return []
+    said = Decimal(str(check.get("model_subtotal") or "0"))
+    why = (
+        "the document does not print a subtotal"
+        if check.get("reason") == "not_printed"
+        else "it is the total itself, and the line items plus tax give the total"
+    )
+    lines = check.get("line_total")
+    used = (
+        f"the line items ({Decimal(str(lines)):,.2f}) are used instead"
+        if lines is not None
+        else "the total less the taxes is used instead"
+    )
+    return [
+        Issue(
+            "subtotal_not_printed",
+            Sev.INFO,
+            f"The reading gave a subtotal of {said:,.2f}, but {why}: it was left blank and "
+            f"{used}. Type a subtotal if the document shows one.",
+            "subtotal",
+        )
+    ]
+
+
 def bank_totals(data: Mapping[str, Any], lines: Sequence[LineInput]) -> list[Issue]:
     """Withdrawals and deposits against the totals and counts the statement prints."""
     info = data.get("bank") or {}
@@ -253,6 +283,7 @@ def validate_result(result: ExtractionResult) -> list[ValidationIssue]:
         found += card_statement.report_issues(report, removed)
     if family(doc_type) == "receipt_invoice":
         found += amounts_not_in_text(result.raw_text, field_rows, fields)
+        found += subtotal_set_aside(result.structured_data, fields)
     if doc_type == DocType.BANK_STATEMENT:
         found += bank_totals(result.structured_data, lines)
     if family(doc_type) == "statement":
@@ -265,9 +296,10 @@ def validate_result(result: ExtractionResult) -> list[ValidationIssue]:
         rule_config().tolerance,
         company_name=result.document.company_name,
     )
-    field_status, line_status = derive_statuses(
-        fields, lines, found, reviewer_keys=REVIEWER_KEYS | OPTIONAL_KEYS
-    )
+    optional = REVIEWER_KEYS | OPTIONAL_KEYS
+    if (result.structured_data or {}).get("subtotal_check"):
+        optional |= {"subtotal"}  # left blank on purpose: not "missing"
+    field_status, line_status = derive_statuses(fields, lines, found, reviewer_keys=optional)
 
     with transaction.atomic():
         existing = {_key(issue): issue for issue in result.issues.all()}

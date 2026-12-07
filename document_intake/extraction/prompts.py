@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from document_intake.models import DocType
 
-PROMPT_VERSION = "2026-12-06.1"
+PROMPT_VERSION = "2026-12-07.1"
 
 SYSTEM_PROMPT = """You extract data from Canadian accounting documents for a bookkeeper.
 Rules:
@@ -86,7 +86,9 @@ TASK_PROMPTS: dict[str, str] = {
         "each tax shown (GST, HST, PST separately, as printed), tip or service charge, total, "
         "payment method (cash, debit or credit card with its last 4 digits only) and the line "
         "items. For each line item: description, quantity, unit_price and amount (the line "
-        "total), as printed; null when not printed. Write a discount as a positive amount."
+        "total), as printed; null when not printed. Write a discount as a positive amount. "
+        "subtotal is the amount printed next to a Subtotal label: if none is printed, it is "
+        "null; never copy the total into it."
     ),
     DocType.INVOICE: (
         "This is an invoice or bill. Extract the seller (vendor_name) and its tax or GST/HST "
@@ -95,7 +97,8 @@ TASK_PROMPTS: dict[str, str] = {
         "shown (GST, HST, PST separately), shipping or other charges, total, amount paid and "
         "balance due, payment details printed in the footer (payment_instructions), and the "
         "line items with description, quantity, unit_price (rate) and amount. Null when not "
-        "printed. Write a discount as a positive amount."
+        "printed. Write a discount as a positive amount. subtotal is the amount printed next "
+        "to a Subtotal label: if none is printed, it is null; never copy the total into it."
     ),
     DocType.BANK_STATEMENT: (
         "This is a bank statement. Extract the institution, the account holder's name, last 4 "
