@@ -264,3 +264,112 @@ def test_the_api_names_the_file_a_part_came_from(auth_client, user):
     assert auth_client.get(reverse("document_intake_api:document-detail", args=[parent.pk])).json()[
         "status"
     ] == ("split")
+
+
+# ------------------------------------------------------------------ page counts (second file)
+
+# A wholesaler's invoices: some on one page, some on two (items, then the totals block on
+# "Page 2 of 2"), and a back-order list after one of them. OCR put every total's label and
+# amount on lines of their own, so only the page counts tell the invoices apart.
+HEAD = """SALES .IVOICE
+Invoice To Ship To Date SO No. Terms
+Store 12 Maple Grill 2025/08/25 10100001 7 Days
+Invoice Picker Customer
+HST No.
+10100002
+1 BEV1 1.00 12X473ml Mango Nectar 14.99 0.00 14.99 14.99 T
+Total Quantity: 1 Beverages
+"""
+FOOT = """Balance due as on date :
+Sub Total :
+Grand Total :
+CAD 4,101.51
+CAD 850.71
+CAD 869.29
+"""
+BACK_ORDER = "BACK ORDER LIST\n1 WTR1 4 3 1 40X500ml Water\nTotal Quantity: 3 Water"
+
+
+def test_page_counts_split_invoices_when_ocr_parts_totals_from_amounts() -> None:
+    one_page = HEAD + FOOT + "Page 1 of 1"
+    second_page = FOOT + "Page 2 of 2"
+    pages = [one_page, one_page, BACK_ORDER, HEAD, second_page, HEAD, second_page]
+    assert page_split.page_groups(pages) == [[1], [2, 3], [4, 5], [6, 7]]
+
+
+def test_a_back_order_list_with_its_own_page_count_stays_with_the_invoice() -> None:
+    one_page = HEAD + FOOT + "Page 1 of 1"
+    pages = [one_page, BACK_ORDER + "\nPage 1 of 1", one_page]
+    assert page_split.page_groups(pages) == [[1, 2], [3]]
+
+
+def test_page_counts() -> None:
+    assert page_split.page_of("Page 2 of 2") == (2, 2)
+    assert page_split.page_of("PAGE 1/3") == (1, 3)
+    assert page_split.page_of("Page 4 of 2") is None
+    assert page_split.first_page("Page 1 of 2")
+    assert page_split.last_page("Page 1 of 1")
+
+
+def test_a_total_label_on_a_line_with_other_words_still_counts() -> None:
+    assert page_split.has_total("Balance due as on date : Grand Total :\nCAD 869.29")
+
+
+# ------------------------------------------------------------------ split again
+
+
+@pytest.mark.django_db
+def test_split_again_replaces_the_parts(user):
+    from document_intake.services import lifecycle
+
+    parent = upload(user, FOUR)
+    run_extraction(parent.id, FakeProvider(dict(ANSWER)))
+    old = set(Document.objects.filter(split_from=parent).values_list("pk", flat=True))
+    lifecycle.queue_reprocess(parent, user)
+    parent.refresh_from_db()
+    assert parent.status == DocumentStatus.UPLOADED
+    assert not Document.objects.filter(pk__in=old).exists()  # soft deleted, audited
+    assert AuditLog.objects.filter(document_id__in=old, action=AuditAction.DELETE).count() == 4
+    run_extraction(parent.id, FakeProvider(dict(ANSWER)))
+    new = Document.objects.filter(split_from=parent)
+    assert new.count() == 4
+    assert not set(new.values_list("pk", flat=True)) & old
+
+
+@pytest.mark.django_db
+def test_a_file_with_an_approved_part_is_not_split_again(user):
+    from document_intake.exceptions import InvalidTransition
+    from document_intake.services import lifecycle
+
+    parent = upload(user, FOUR)
+    run_extraction(parent.id, FakeProvider(dict(ANSWER)))
+    Document.objects.filter(split_from=parent, source_first_page=1).update(
+        status=DocumentStatus.APPROVED
+    )
+    with pytest.raises(InvalidTransition, match="cannot be split again"):
+        lifecycle.queue_reprocess(parent, user)
+    parent.refresh_from_db()
+    assert parent.status == DocumentStatus.SPLIT
+    assert Document.objects.filter(split_from=parent).count() == 4
+
+
+@pytest.mark.django_db
+def test_the_review_page_offers_split_again(client, staff_user):
+    parent = upload(staff_user, FOUR)
+    run_extraction(parent.id, FakeProvider(dict(ANSWER)))
+    client.force_login(staff_user)
+    page = client.get(reverse("document_intake:document-review", args=[parent.pk]))
+    assert "Split again" in page.content.decode()
+
+
+def test_the_inspect_command_shows_the_split(tmp_path) -> None:
+    from django.core.management import call_command
+
+    path = tmp_path / "invoices.pdf"
+    path.write_bytes(pdf(FOUR))
+    out = io.StringIO()
+    call_command("inspect_split", str(path), stdout=out)
+    text = out.getvalue()
+    assert "Read from: PDF text layer" in text
+    assert "invoice number: P10265" in text
+    assert "Result: 4 documents: page 1, page 2, page 3, page 4" in text

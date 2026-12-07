@@ -52,7 +52,8 @@ ALLOWED: dict[str, frozenset[str]] = {
     S.DUPLICATE: frozenset({S.UPLOADED, S.REJECTED}),
     S.FAILED: frozenset({S.UPLOADED, S.REJECTED}),
     # Its parts are documents of their own; the file itself is kept as it was uploaded.
-    S.SPLIT: frozenset(),
+    # Reprocess splits it again (``queue_reprocess``).
+    S.SPLIT: frozenset({S.UPLOADED}),
 }
 
 # Statuses in which the extracted data may still be edited by a reviewer.
@@ -185,9 +186,25 @@ def mark_exported(document: Document, actor: Any) -> Document:
 
 
 def queue_reprocess(document: Document, actor: Any) -> Document:
-    """Send the document back for extraction; a new result version will be created."""
-    updated = transition(document, S.UPLOADED, actor=actor, action=AuditAction.REPROCESS)
-    transaction.on_commit(lambda: _enqueue(updated))
+    """Send the document back for extraction; a new result version will be created.
+
+    A file that was split is split again: its parts are deleted first (soft, audited), and
+    only while none of them is approved or exported.
+    """
+    with transaction.atomic():
+        current = Document.objects.select_for_update().get(pk=document.pk).status
+        if current == S.SPLIT:
+            parts = list(Document.objects.select_for_update().filter(split_from=document))
+            booked = [part for part in parts if not can_delete(part.status)]
+            if booked:
+                raise InvalidTransition(
+                    f"{len(booked)} document(s) made from this file are "
+                    f"{booked[0].get_status_display().lower()}: it cannot be split again."
+                )
+            for part in parts:
+                delete_document(part, actor)
+        updated = transition(document, S.UPLOADED, actor=actor, action=AuditAction.REPROCESS)
+        transaction.on_commit(lambda: _enqueue(updated))
     return updated
 
 

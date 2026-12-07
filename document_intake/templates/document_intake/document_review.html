@@ -31,7 +31,7 @@
       {% if can_reprocess %}
       <button class="menu__item" type="button"
               hx-post="{% url 'document_intake:reprocess' document.pk %}"
-              hx-confirm="Run extraction again? A new version is created; the current one stays in the history.">Reprocess</button>
+              hx-confirm="{% if document.status == 'split' %}Split this file again? The documents made from it are deleted and made again.{% else %}Run extraction again? A new version is created; the current one stays in the history.{% endif %}">{% if document.status == 'split' %}Split again{% else %}Reprocess{% endif %}</button>
       {% endif %}
     </div>
   </details>

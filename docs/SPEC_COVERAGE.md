@@ -35,15 +35,22 @@ No document leaves the server: only Ollama on the same machine is called.
 **Several invoices in one file** (`extraction/page_split.py`, `services/splitting.py`). Seen
 at a client: four supplier invoices scanned into one PDF. Once the pages are read (PDF text
 or OCR) and the type is a receipt or invoice, the pages are grouped without the model: a
-document ends on a page that prints a total with its amount, and the next page starts a
-new one when it has an invoice or receipt heading, is not "Page 2 of 3" or "continued", and
-does not repeat the previous page's invoice number. Pages without a total of their own
-(terms on the back) stay with the document before them. With two or more groups, each
+document ends on a page that prints a total with its amount or is its last page by its own
+count ("Page 2 of 2", "Page 1 of 1"); a page starts a new one when it is a first page by
+its own count ("Page 1 of 2"), or has an invoice or receipt heading and is not "Page 2 of
+3" or "continued"; and never when it repeats the previous page's invoice number. Pages
+with neither a total nor a heading (a back-order list, terms on the back) stay with the
+document before them. The page counts matter on scans, where OCR may set a total's label
+and its amount on separate lines. With two or more groups, each
 becomes a document of its own ("supplier invoices (page 2).pdf", `split_from`,
 `source_first_page`, `source_last_page`) and is read alone; the file keeps its pages and
 gets the status **Split into documents**. The list shows every part with its own date
 (invoice date, statement date or period end, in the new **Date** column). Off with
-`INTAKE_SPLIT_MULTI_DOCUMENT_PDFS=false`.
+`INTAKE_SPLIT_MULTI_DOCUMENT_PDFS=false`. On the split file, **Split again** (Reprocess)
+deletes its parts (soft, audited) and splits it anew, unless a part is already approved or
+exported. To see how a file would be split, on the server:
+`python manage.py inspect_split file.pdf` (add `--text` for the text as read; it prints the
+document's lines, for the operator only).
 
 **3.1 Two views of debit and credit.** The review screen shows the statement as printed; the
 proposed journal entries (`services/journal.py`) are in the company's books: money into the

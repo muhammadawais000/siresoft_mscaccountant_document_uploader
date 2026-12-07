@@ -6,12 +6,15 @@ document, the model returns one invoice number and one total for all four.
 Pages are grouped from their own text (the PDF text layer, else OCR), without the model:
 
 * A document is finished on a page that prints a total with its amount ("Total $829.50",
-  "Balance Due", "Amount Due"; a "Total" column heading with no amount is not one).
-* The next page starts a new document when it has an invoice or receipt heading of its own,
-  is not marked as a later page ("Page 2 of 3", "continued"), and does not repeat the
-  invoice number of the page before it.
+  "Balance Due", "Amount Due"; a "Total" column heading with no amount is not one), or on
+  its last page by its own count ("Page 2 of 2", "Page 1 of 1").
+* The next page starts a new document when it is a first page by its own count ("Page 1
+  of 2"), or when it has an invoice or receipt heading of its own and is not marked as a
+  later page ("Page 2 of 3", "continued"); either way it must not repeat the invoice number
+  of the page before it.
 * Any other page belongs to the document before it (a second page of items, terms printed
-  on the back), and so does a part that prints no total at all.
+  on the back), and so does a part with neither a total nor an invoice heading (a
+  back-order list printed "Page 1 of 1").
 
 A file is split only when this finds at least two documents; otherwise it is read as
 before. Pure functions: no database.
@@ -23,8 +26,9 @@ import re
 from collections.abc import Sequence
 
 _AMOUNT = re.compile(r"\d[\d,]*[.,]\d{2}(?!\d)")
-_TOTAL = re.compile(r"(?i)\b(grand\s+total|total|balance\s+due|amount\s+due)\b")
-_HEADING = re.compile(r"(?i)\b(invoice|receipt|bill\s+to|sold\s+to)\b")
+TOTAL = re.compile(r"(?i)\b(grand\s+total|total|balance\s+due|amount\s+due)\b")
+HEADING = re.compile(r"(?i)\b(invoice|receipt|bill\s+to|sold\s+to)\b")
+_PAGE_OF = re.compile(r"(?i)\bpage\s*(\d{1,3})\s*(?:of|/)\s*(\d{1,3})\b")
 _LATER_PAGE = re.compile(r"(?i)\bpage\s*([2-9]|\d{2,})\s*(of|/)\s*\d+|\bcontinued\b|\bcont'?d\b")
 _NUMBER_LABEL = re.compile(r"(?i)\b(invoice|receipt|inv)\s*(#|no\.?|number|num\.?)\s*:?")
 # An invoice number: at least five characters, with digits, not a date, phone or amount.
@@ -41,19 +45,45 @@ def has_total(text: str) -> bool:
     stands alone (a boxed "Total" with the amount printed under or beside it)."""
     lines = _lines(text)
     for i, line in enumerate(lines):
-        match = _TOTAL.search(line)
-        if match is None:
-            continue
-        if _AMOUNT.search(line[match.end() :]):
-            return True
-        alone = not re.sub(r"[^A-Za-z]", "", line[: match.start()] + line[match.end() :])
-        if alone and i + 1 < len(lines) and _AMOUNT.search(lines[i + 1]):
-            return True
+        for match in TOTAL.finditer(line):
+            if _AMOUNT.search(line[match.end() :]):
+                return True
+            # OCR may put a boxed label and its amount on lines of their own: the label
+            # alone, or ending its line with a colon ("Grand Total :"). A column heading
+            # ("Qty Price Total") is neither.
+            rest = line[match.end() :]
+            alone = not re.sub(r"[^A-Za-z]", "", line[: match.start()] + rest)
+            labelled = re.fullmatch(r"\s*:\s*", rest) is not None
+            if (alone or labelled) and i + 1 < len(lines) and _AMOUNT.search(lines[i + 1]):
+                return True
     return False
 
 
+def page_of(text: str) -> tuple[int, int] | None:
+    """The page's own count, "Page 2 of 3" -> (2, 3); None when not printed or not sane."""
+    for match in _PAGE_OF.finditer(text):
+        number, count = int(match.group(1)), int(match.group(2))
+        if 1 <= number <= count:
+            return number, count
+    return None
+
+
+def first_page(text: str) -> bool:
+    found = page_of(text)
+    return found is not None and found[0] == 1
+
+
+def last_page(text: str) -> bool:
+    found = page_of(text)
+    return found is not None and found[0] == found[1]
+
+
+def ends_document(text: str) -> bool:
+    return has_total(text) or last_page(text)
+
+
 def starts_document(text: str) -> bool:
-    return _HEADING.search(text) is not None and _LATER_PAGE.search(text) is None
+    return HEADING.search(text) is not None and _LATER_PAGE.search(text) is None
 
 
 def _candidates(text: str) -> list[str]:
@@ -94,27 +124,29 @@ def page_groups(pages: Sequence[str]) -> list[list[int]]:
         # A heading page with no total, followed by another document's first page, is a
         # back page of the one before (terms that mention "invoice"), not a document.
         following = pages[index + 1] if index + 1 < len(pages) else ""
-        next_starts = starts_document(following) and not (
+        next_starts = (starts_document(following) or first_page(following)) and not (
             own_number and invoice_number(following) == own_number
         )
         new = not groups or (
-            finished
-            and starts_document(text)
-            and not same_invoice
-            and (has_total(text) or not next_starts)
+            not same_invoice
+            and (
+                first_page(text)
+                or (finished and starts_document(text) and (ends_document(text) or not next_starts))
+            )
         )
         if new:
             groups.append([index + 1])
-            finished = has_total(text)
+            finished = ends_document(text)
         else:
             groups[-1].append(index + 1)
-            finished = finished or has_total(text)
+            finished = finished or ends_document(text)
         previous_number = own_number or previous_number
-    # A part without any total of its own (terms printed on the back that mention the
-    # invoice, a cover page) belongs to the document before it.
+    # A part with neither a total nor an invoice heading of its own (a back-order list,
+    # a cover or terms page) belongs to the document before it.
     merged: list[list[int]] = []
     for group in groups:
-        if merged and not any(has_total(pages[number - 1]) for number in group):
+        alone = not starts_document(pages[group[0] - 1])
+        if merged and alone and not any(has_total(pages[number - 1]) for number in group):
             merged[-1].extend(group)
         else:
             merged.append(group)

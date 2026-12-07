@@ -604,7 +604,8 @@ def document_review(request: HttpRequest, pk: Any) -> HttpResponse:
             page_count=_page_count(document),
             page_number=1,
             can_reject=can_review and document.status in CAN_REJECT,
-            can_reprocess=can_review and document.status in CAN_REJECT,
+            can_reprocess=can_review
+            and (document.status in CAN_REJECT or document.status == DocumentStatus.SPLIT),
             can_export=can_review and document.status in export.EXPORTABLE,
             can_delete=lifecycle.can_delete(document.status),
             split_parts=list(
