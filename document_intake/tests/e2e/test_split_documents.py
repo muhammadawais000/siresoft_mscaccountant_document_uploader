@@ -413,3 +413,19 @@ def test_another_invoice_number_starts_a_document_when_ocr_missed_the_totals() -
 
 def test_a_pen_line_through_the_label_still_gives_the_number() -> None:
     assert page_split.invoice_number(scanned_page("P10321", "829.50", "/nvoice #")) == "P10321"
+
+
+def test_a_totals_block_ends_an_invoice_even_without_readable_amounts() -> None:
+    # Page 1: the pen crossed the amounts and the invoice number ("/P10321").
+    first = scanned_page("/P10321", "829.50", "/nvoice #").replace("$829.50", "S8Z9.5O")
+    first = first.replace("Total Tax\n0.00", "Total Tax\nO.OO")
+    assert not page_split.has_total(first)
+    assert page_split.invoice_number(first) == "P10321"
+    pages = [first, scanned_page("P10265", "1,125.50"), scanned_page("P10210", "955.50")]
+    assert page_split.page_groups(pages) == [[1], [2], [3]]
+    no_number = first.replace("/P10321", "")
+    assert page_split.page_groups([no_number, *pages[1:]]) == [[1], [2], [3]]
+
+
+def test_an_items_page_without_a_totals_block_does_not_end_the_invoice() -> None:
+    assert not page_split.ends_document(HEAD)  # "Total Quantity" is not a totals block

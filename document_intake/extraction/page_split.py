@@ -6,8 +6,10 @@ document, the model returns one invoice number and one total for all four.
 Pages are grouped from their own text (the PDF text layer, else OCR), without the model:
 
 * A document is finished on a page that prints a total with its amount ("Total $829.50",
-  "Balance Due", "Amount Due"; a "Total" column heading with no amount is not one), or on
-  its last page by its own count ("Page 2 of 2", "Page 1 of 1").
+  "Balance Due", "Amount Due"; a "Total" column heading with no amount is not one), on a
+  page with the words of a totals block ("Balance Due", "Total Tax", "Grand Total"), even
+  when OCR could not read the amounts, or on its last page by its own count ("Page 2 of
+  2", "Page 1 of 1").
 * The next page starts a new document when it is a first page by its own count ("Page 1
   of 2"), or when it has an invoice or receipt heading of its own and is not marked as a
   later page ("Page 2 of 3", "continued"); either way it must not repeat the invoice number
@@ -86,8 +88,21 @@ def last_page(text: str) -> bool:
     return found is not None and found[0] == found[1]
 
 
+# Words printed only in an invoice's totals block. Seen with them, a page ends its invoice
+# even when OCR could not read the amounts (a pen circle drawn over them). "Total" alone
+# is not one of them: it is also a column heading.
+TOTALS_BLOCK = re.compile(
+    r"(?i)\b(balance\s+due|amount\s+due|total\s+due|grand\s+total|total\s+tax|"
+    r"sub[\s-]?total|invoice\s+total)\b"
+)
+
+
+def has_totals_block(text: str) -> bool:
+    return TOTALS_BLOCK.search(text) is not None
+
+
 def ends_document(text: str) -> bool:
-    return has_total(text) or last_page(text)
+    return has_total(text) or last_page(text) or has_totals_block(text)
 
 
 def starts_document(text: str) -> bool:
@@ -97,7 +112,7 @@ def starts_document(text: str) -> bool:
 def _candidates(text: str) -> list[str]:
     found = []
     for token in re.split(r"[\s|]+", text):
-        token = token.strip(".,:;()")
+        token = token.strip(".,:;()/\\|")  # a pen stroke read as "/" or "|"
         if _NUMBER.fullmatch(token) and not _DATE_LIKE.match(token):
             found.append(token)
     return found
