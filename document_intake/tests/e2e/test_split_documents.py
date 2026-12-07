@@ -373,3 +373,43 @@ def test_the_inspect_command_shows_the_split(tmp_path) -> None:
     assert "Read from: PDF text layer" in text
     assert "invoice number: P10265" in text
     assert "Result: 4 documents: page 1, page 2, page 3, page 4" in text
+
+
+def scanned_page(number: str, total: str, label: str = "Invoice #") -> str:
+    """How OCR set out such a page: boxes on one row become one line, and a slightly
+    lower amount gets a line of its own."""
+    return f"""Maple Foods Inc. Invoice
+Date {label}
+2025-09-15 {number}
+Invoice To Ship To
+Item Description Quantity U/M Price Each Amount
+Marinate Marinate (Pail) 4 95.00 380.00
+Sales Tax Summary
+Total Tax
+0.00
+Payments/Credits $0.00
+Phone # 905-555-0100 Total
+${total}
+GST/HST No. 800000000 Balance Due
+${total}
+"""
+
+
+def test_a_total_whose_amount_sits_a_little_lower_counts() -> None:
+    assert page_split.has_total(scanned_page("P10321", "829.50"))
+    assert not page_split.has_total("Item Description Qty Price Total\nMarinate 4 95.00 380.00")
+
+
+def test_another_invoice_number_starts_a_document_when_ocr_missed_the_totals() -> None:
+    # A pen circle over the amounts: OCR read no total on the first two pages.
+    blotted = [
+        scanned_page(number, "829.50").replace("$829.50", "S8Z9.5O")
+        for number in ("P10321", "P10265")
+    ]
+    assert not page_split.has_total(blotted[0])
+    pages = [*blotted, scanned_page("P10210", "955.50"), scanned_page("P10154", "1,322.50")]
+    assert page_split.page_groups(pages) == [[1], [2], [3], [4]]
+
+
+def test_a_pen_line_through_the_label_still_gives_the_number() -> None:
+    assert page_split.invoice_number(scanned_page("P10321", "829.50", "/nvoice #")) == "P10321"

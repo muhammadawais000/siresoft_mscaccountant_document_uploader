@@ -38,7 +38,9 @@ or OCR) and the type is a receipt or invoice, the pages are grouped without the 
 document ends on a page that prints a total with its amount or is its last page by its own
 count ("Page 2 of 2", "Page 1 of 1"); a page starts a new one when it is a first page by
 its own count ("Page 1 of 2"), or has an invoice or receipt heading and is not "Page 2 of
-3" or "continued"; and never when it repeats the previous page's invoice number. Pages
+3" or "continued"; and never when it repeats the previous page's invoice number. A
+heading page with another invoice number than the page before always starts a new one,
+even when OCR could not read the totals (a pen circle drawn over the amounts). Pages
 with neither a total nor a heading (a back-order list, terms on the back) stay with the
 document before them. The page counts matter on scans, where OCR may set a total's label
 and its amount on separate lines. With two or more groups, each

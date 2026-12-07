@@ -11,7 +11,8 @@ Pages are grouped from their own text (the PDF text layer, else OCR), without th
 * The next page starts a new document when it is a first page by its own count ("Page 1
   of 2"), or when it has an invoice or receipt heading of its own and is not marked as a
   later page ("Page 2 of 3", "continued"); either way it must not repeat the invoice number
-  of the page before it.
+  of the page before it. A heading page with an invoice number other than the one before
+  it always starts a new document, even when OCR could not read the totals.
 * Any other page belongs to the document before it (a second page of items, terms printed
   on the back), and so does a part with neither a total nor an invoice heading (a
   back-order list printed "Page 1 of 1").
@@ -26,11 +27,13 @@ import re
 from collections.abc import Sequence
 
 _AMOUNT = re.compile(r"\d[\d,]*[.,]\d{2}(?!\d)")
+_AMOUNT_ALONE = re.compile(r"(?i)^\s*(?:CAD|USD)?\s*\$?\s*\d[\d,]*[.,]\d{2}\s*$")
 TOTAL = re.compile(r"(?i)\b(grand\s+total|total|balance\s+due|amount\s+due)\b")
 HEADING = re.compile(r"(?i)\b(invoice|receipt|bill\s+to|sold\s+to)\b")
 _PAGE_OF = re.compile(r"(?i)\bpage\s*(\d{1,3})\s*(?:of|/)\s*(\d{1,3})\b")
 _LATER_PAGE = re.compile(r"(?i)\bpage\s*([2-9]|\d{2,})\s*(of|/)\s*\d+|\bcontinued\b|\bcont'?d\b")
-_NUMBER_LABEL = re.compile(r"(?i)\b(invoice|receipt|inv)\s*(#|no\.?|number|num\.?)\s*:?")
+# "nvoice": a pen line through the "I" makes OCR read "/nvoice #".
+_NUMBER_LABEL = re.compile(r"(?i)(nvoice|\breceipt|\binv)\s*(#|no\.?|number|num\.?)\s*:?")
 # An invoice number: at least five characters, with digits, not a date, phone or amount.
 _NUMBER = re.compile(r"[A-Z]{0,4}-?\d[\dA-Z-]{3,}")
 _DATE_LIKE = re.compile(r"^\d{4}-\d{2}-\d{2}$|^\d{2}-\d{2}-\d{4}$")
@@ -54,7 +57,12 @@ def has_total(text: str) -> bool:
             rest = line[match.end() :]
             alone = not re.sub(r"[^A-Za-z]", "", line[: match.start()] + rest)
             labelled = re.fullmatch(r"\s*:\s*", rest) is not None
-            if (alone or labelled) and i + 1 < len(lines) and _AMOUNT.search(lines[i + 1]):
+            below = lines[i + 1] if i + 1 < len(lines) else ""
+            if (alone or labelled) and _AMOUNT.search(below):
+                return True
+            # The label ends a line that holds other boxes too ("Phone # ... Total") and
+            # the amount sits a little lower, on a line of its own ("$829.50").
+            if not rest.strip(" :") and _AMOUNT_ALONE.match(below):
                 return True
     return False
 
@@ -121,6 +129,9 @@ def page_groups(pages: Sequence[str]) -> list[list[int]]:
     for index, text in enumerate(pages):
         own_number = invoice_number(text)
         same_invoice = bool(own_number) and own_number == previous_number
+        # Another invoice number under a heading is another invoice, whatever OCR made of
+        # the totals (a pen circle drawn over "$829.50").
+        other_invoice = bool(own_number and previous_number) and not same_invoice
         # A heading page with no total, followed by another document's first page, is a
         # back page of the one before (terms that mention "invoice"), not a document.
         following = pages[index + 1] if index + 1 < len(pages) else ""
@@ -131,6 +142,7 @@ def page_groups(pages: Sequence[str]) -> list[list[int]]:
             not same_invoice
             and (
                 first_page(text)
+                or (other_invoice and starts_document(text))
                 or (finished and starts_document(text) and (ends_document(text) or not next_starts))
             )
         )
