@@ -541,7 +541,7 @@ def _decision_view(document: Document, decision: Any, editable: bool) -> dict[st
         "decision": decision,
         "pk": decision.pk,
         "decision_id": decision.decision_id,
-        "kind": decision.get_kind_display(),
+        "kind": same_value.kind_label(decision),
         "message": same_value.message(decision),
         "entries": entries,
         "two": len(entries) == 2,
@@ -592,6 +592,8 @@ def render_review_body(request: HttpRequest, document: Document) -> HttpResponse
 def document_review(request: HttpRequest, pk: Any) -> HttpResponse:
     document = get_document(request, pk)
     can_review = is_allowed(request, document, review_action=True)
+    if can_review:
+        same_value.recheck(document)
     context = review_context(document, can_review=can_review)
     context.update(
         _page_context(

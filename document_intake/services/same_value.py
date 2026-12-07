@@ -2,7 +2,9 @@
 
 Found when a result is validated (``sync``), decided by a person (``decide``):
 
-- within_document: two or more statement lines with the same amount on the same side.
+- within_document: the same transaction more than once in one statement: the same date,
+  description, amount and side, and (bank statements) a printed balance that does not show
+  two separate transactions. Equal amounts alone are not asked about.
 - across_documents: an entry with the same amount and side as an entry of another document
   of the same client, within SAME_VALUE_DATE_WINDOW_DAYS. A receipt or invoice is one entry
   (its total); statement lines are entries each. Sides are compared as money out / money in.
@@ -28,6 +30,7 @@ import logging
 import re
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from decimal import Decimal
@@ -201,11 +204,53 @@ def _settings() -> tuple[bool, int, bool]:
     )
 
 
-def within_document(entries: Sequence[dict[str, Any]], opposite: bool) -> list[Finding]:
-    """Two or more lines with the same amount on the same side (or either side)."""
-    groups: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
+def _same_text(text: str) -> str:
+    return re.sub(r"\s+", " ", text).strip().upper()
+
+
+def confirmed_by_balance(
+    doc_type: str, fields: Mapping[str, FieldInput], rows: Sequence[ExtractedLine]
+) -> set[int]:
+    """Bank statement lines whose printed balance follows from the balance before them and
+    their own amount: the bank printed them as separate transactions, so a row with the
+    same date, description and amount is not a copy of them.
+
+    As in the running-balance check, each row continues from the printed balance before
+    it, so one misread balance does not spoil the rows after it."""
+    if doc_type != DocType.BANK_STATEMENT:
+        return set()  # card statements print no running balance
+    expected = money(fields, "opening_balance")
+    confirmed: set[int] = set()
+    for row in sorted(rows, key=lambda item: item.line_no):
+        found = line_side(row.debit, row.credit)
+        move = None if found is None else (found[1] if found[0] == IN else -found[1])
+        projected = expected + move if expected is not None and move is not None else None
+        if row.balance is None:
+            expected = projected
+            continue
+        if projected is not None and abs(projected - row.balance) <= Decimal("0.01"):
+            confirmed.add(row.line_no)
+        expected = row.balance
+    return confirmed
+
+
+def within_document(
+    entries: Sequence[dict[str, Any]], opposite: bool, confirmed: AbstractSet[int] = frozenset()
+) -> list[Finding]:
+    """The same transaction more than once in one statement: the same date, description,
+    amount and side (either side with SAME_VALUE_OPPOSITE_SIDES). Equal amounts alone are
+    normal (two ATM withdrawals, monthly fees) and are not asked about. Rows whose printed
+    balance shows that each is its own transaction (``confirmed``) are not asked about
+    either: only a group with a row the balance does not confirm."""
+    groups: dict[tuple[str, str, str, str], list[dict[str, Any]]] = defaultdict(list)
     for entry in entries:
-        groups[("" if opposite else entry["side"], entry["amount"])].append(entry)
+        key = (
+            "" if opposite else entry["side"],
+            entry["amount"],
+            entry["date"],
+            _same_text(entry["description"]),
+        )
+        groups[key].append(entry)
     return [
         Finding(
             SameValueKind.WITHIN_DOCUMENT,
@@ -213,8 +258,8 @@ def within_document(entries: Sequence[dict[str, Any]], opposite: bool) -> list[F
             side if side else _common_side(group),
             group,
         )
-        for (side, amount), group in groups.items()
-        if len(group) > 1
+        for (side, amount, _, _), group in groups.items()
+        if len(group) > 1 and any(int(entry["line_no"]) not in confirmed for entry in group)
     ]
 
 
@@ -413,7 +458,8 @@ def find(
     mine = _entries(document, doc_type, fields, rows, this=True)
     findings = same_file(document)
     if family(doc_type) == "statement":
-        findings += within_document(mine, opposite)
+        confirmed = confirmed_by_balance(doc_type, fields, rows)
+        findings += within_document(mine, opposite, confirmed)
     else:
         findings += same_number(document, fields, mine)
     findings += across_documents(document, mine, window, opposite)
@@ -506,8 +552,23 @@ def open_decisions(document: Document) -> list[SameValueDecision]:
     return [decision for decision in decisions(document.latest_result()) if decision.open]
 
 
+def recheck(document: Document) -> None:
+    """Check open questions again with the current rule (a question asked under an older
+    rule, or about another document that changed since). Only while the document can be
+    edited; does nothing without open questions."""
+    from . import lifecycle
+    from .validation import validate_result
+
+    result = document.latest_result()
+    if result is None or document.status not in lifecycle.EDITABLE:
+        return
+    if any(decision.open for decision in decisions(result)):
+        validate_result(result)
+
+
 def line_marks(found: Sequence[SameValueDecision]) -> dict[int, str]:
-    """Line number -> "ask" (a decision is pending) or "excluded" (by the operator)."""
+    """Line number -> "duplicate" (a possible copy of a row in this statement, pending),
+    "ask" (another pending question) or "excluded" (by the operator)."""
     marks: dict[int, str] = {}
     for decision in found:
         for entry in decision.entries:
@@ -515,7 +576,8 @@ def line_marks(found: Sequence[SameValueDecision]) -> dict[int, str]:
                 continue
             line_no = int(entry["line_no"])
             if decision.open:
-                marks[line_no] = "ask"
+                within = decision.kind == SameValueKind.WITHIN_DOCUMENT
+                marks[line_no] = "duplicate" if within else marks.get(line_no, "ask")
             elif entry["key"] in decision.excluded:
                 marks.setdefault(line_no, "excluded")
     return marks
@@ -536,11 +598,23 @@ def message(decision: SameValueDecision) -> str:
             f"An entry with the same value ({amount}) is already in another document. "
             "Please choose which to keep."
         )
-    count = len(decision.entries)
-    words = "Two" if count == 2 else str(count)
-    return (
-        f"{words} entries with the same value ({amount}) were found. Please choose which to keep."
+    lines = [str(entry["line_no"]) for entry in decision.entries]
+    listed = f"Lines {', '.join(lines[:-1])} and {lines[-1]}"
+    balance = (
+        ", and the balance does not show them as separate transactions"
+        if decision.result.document.effective_doc_type == DocType.BANK_STATEMENT
+        else ""
     )
+    return (
+        f"{listed} look like the same transaction: same date, description and amount "
+        f"({amount}){balance}. Please choose which to keep."
+    )
+
+
+def kind_label(decision: SameValueDecision) -> str:
+    if decision.kind == SameValueKind.WITHIN_DOCUMENT:
+        return "Possible duplicate in this statement"
+    return str(decision.get_kind_display())
 
 
 def letters(decision: SameValueDecision) -> list[tuple[str, dict[str, Any]]]:

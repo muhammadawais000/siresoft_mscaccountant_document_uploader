@@ -85,7 +85,7 @@ review page, API `POST /documents/{id}/same-value/{decision_id}/`.
 
 | Scenario (8.2) | Here |
 |---|---|
-| Same amount, same side, inside one document | Statement lines. Asked once per group. |
+| Same amount, same side, inside one document | **Narrowed, on the client's decision (7 Dec 2026):** only the *same transaction* twice: same date, description, amount and side. Equal amounts alone (two ATM withdrawals, monthly fees) are not asked about. On a bank statement, rows whose printed running balance shows each as its own transaction are not asked about either; only a row the balance does not confirm (a copy made while reading, a statement without balances). Shown as "Possible duplicate – ask". |
 | Same amount and side across documents | Against the client's other documents (same owner reference, else same uploader), within ± `INTAKE_SAME_VALUE_DATE_WINDOW_DAYS` (7). Sides are compared as money out / money in, so a bank payment to a card and the card's "payment received" are not flagged. A receipt or invoice is one entry: its total. |
 | Same invoice / receipt number | Strong warning (same vendor when both are known). |
 | Same file twice | Unchanged: the upload is marked duplicate and not extracted. If it is extracted anyway (reprocessed, or `SKIP_EXTRACTION_FOR_DUPLICATES` off), it is asked as a strong warning. |
@@ -99,8 +99,10 @@ Rules (8.3, 8.4):
 - A row not kept is marked **excluded by operator**: it stays on the screen, crossed out,
   and is left out of totals, checks, the journal and the bank-feed exports.
 - Bank statements: the prompt says whether the balance reconciles with each choice ("only
-  matches when both rows are kept"), and the decision records "Reconciled" / "Not
+  matches when one of the two rows is kept"), and the decision records "Reconciled" / "Not
   reconciled".
+- Questions asked by the earlier, wider rule are checked again when the review page opens
+  or the document is approved, and go away (kept for audit) when they no longer apply.
 - Approval (and so export) is blocked while any question is pending or held for later.
   There is no override.
 - Audit (8.5): every answer is in the activity log with the decision id (DUP-2026-000153),

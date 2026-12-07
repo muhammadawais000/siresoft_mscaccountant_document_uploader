@@ -30,7 +30,8 @@ from document_intake.tests.unit.test_sources import statement_pdf
 
 pytestmark = pytest.mark.django_db
 
-# Section 4.3: two ATM withdrawals of 200.00 on the same day.
+# Section 4.3: two real ATM withdrawals of 200.00 on the same day; each printed balance
+# shows its own withdrawal.
 STATEMENT = {
     "institution_name": "Sample Bank",
     "account_last4": "4821",
@@ -55,6 +56,14 @@ STATEMENT = {
     ],
 }  # fmt: skip
 
+# One ATM withdrawal that the reading copied twice: row 4 repeats row 3, printed balance
+# included, and the statement's balances only work with one of them.
+COPIED = copy.deepcopy(STATEMENT)
+COPIED["closing_balance"] = "9235.00"
+COPIED["transactions"][3]["balance"] = "8050.00"
+COPIED["transactions"][4]["balance"] = "9250.00"
+COPIED["transactions"][5]["balance"] = "9235.00"
+
 
 def extracted(user, data=STATEMENT, doc_type=DocType.BANK_STATEMENT, **kwargs):
     doc = DocumentFactory(uploaded_by=user, content=statement_pdf(), doc_type=doc_type, **kwargs)
@@ -72,102 +81,136 @@ def line(doc, line_no) -> ExtractedLine:
     return doc.latest_result().lines.get(line_no=line_no)
 
 
-# ------------------------------------------------------------------ within one document
+def no_balances(rows: list[dict]) -> dict:
+    data = copy.deepcopy(STATEMENT)
+    data.update(opening_balance=None, closing_balance=None, transactions=rows)
+    return data
 
 
-def test_two_equal_withdrawals_ask_the_operator(user) -> None:
+def row(day: str, text: str, debit: str | None = None, credit: str | None = None) -> dict:
+    return {"date": day, "description": text, "debit": debit, "credit": credit, "balance": None}
+
+
+# ------------------------------------------------------------------ within one statement
+
+
+def test_real_transactions_of_the_same_amount_are_not_duplicates(user) -> None:
+    """Two ATM withdrawals on one day: the balance shows both, so nothing is asked."""
     doc = extracted(user)
+    assert same_value.open_decisions(doc) == []
+    assert lifecycle.approve(doc, user).status == DocumentStatus.APPROVED
+
+
+def test_the_same_amount_on_other_days_or_payees_is_not_asked(user) -> None:
+    data = no_balances(
+        [
+            row("2026-11-01", "Monthly fee", "4.00"),
+            row("2026-11-02", "Monthly fee", "4.00"),  # another day
+            row("2026-11-02", "Coffee shop", "4.00"),  # another payee
+        ]
+    )
+    assert same_value.open_decisions(extracted(user, data)) == []
+
+
+def test_a_row_the_reading_copied_is_a_possible_duplicate(user) -> None:
+    doc = extracted(user, COPIED)
     decision = the_question(doc)
     assert decision.kind == "within_document"
     assert (decision.amount, decision.side) == (Decimal("200.00"), "out")
     assert [entry["line_no"] for entry in decision.entries] == [3, 4]
     assert decision.status == "pending"
-    assert decision.choice == ""
+    assert decision.choice == ""  # nothing chosen for the operator
     assert same_value.message(decision) == (
-        "Two entries with the same value (200.00) were found. Please choose which to keep."
+        "Lines 3 and 4 look like the same transaction: same date, description and amount "
+        "(200.00), and the balance does not show them as separate transactions. Please "
+        "choose which to keep."
     )
+    assert same_value.kind_label(decision) == "Possible duplicate in this statement"
     assert decision.decision_id == f"DUP-{decision.created_at:%Y}-{decision.number:06d}"
-    assert not line(doc, 3).excluded_by_operator  # nothing is decided by the system
+    assert not line(doc, 4).excluded_by_operator  # nothing is decided by the system
+
+
+def test_without_balances_the_same_transaction_twice_is_asked(user) -> None:
+    data = no_balances(
+        [
+            row("2026-11-05", "ATM withdrawal", "200.00"),
+            row("2026-11-05", "atm  withdrawal", "200.00"),
+        ]
+    )
+    assert len(same_value.open_decisions(extracted(user, data))) == 1
 
 
 def test_approval_waits_for_the_answer_and_cannot_be_overridden(user, staff_user) -> None:
-    doc = extracted(user)
+    doc = extracted(user, COPIED)
     with pytest.raises(ApprovalBlocked, match="same-value"):
         lifecycle.approve(doc, staff_user, acknowledge_errors=True)
 
 
 def test_review_later_still_holds_the_document(user, staff_user) -> None:
-    doc = extracted(user)
+    doc = extracted(user, COPIED)
     same_value.decide(the_question(doc), staff_user, "review_later")
     with pytest.raises(ApprovalBlocked):
         lifecycle.approve(doc, staff_user)
 
 
-def test_keep_both_posts_both(user, staff_user) -> None:
-    doc = extracted(user)
-    decision = same_value.decide(the_question(doc), staff_user, same_value.KEEP_BOTH)
-    assert decision.balance_check_after_choice == "Reconciled"
-    assert not line(doc, 4).excluded_by_operator
-    assert lifecycle.approve(doc, staff_user).status == DocumentStatus.APPROVED
-
-
-def test_keep_a_only_excludes_b_without_deleting_it(user, staff_user) -> None:
-    doc = extracted(user)
-    decision = same_value.decide(the_question(doc), staff_user, same_value.KEEP_A)
-    row = line(doc, 4)
-    assert row.excluded_by_operator
-    assert row.is_deleted is False
-    assert "Excluded by operator" in row.status_reason
-    # The statement only balances with both rows: the closing balance now disagrees.
-    assert decision.balance_check_after_choice == "Not reconciled"
+def test_keep_a_only_excludes_the_copy_without_deleting_it(user, staff_user) -> None:
+    doc = extracted(user, COPIED)
     codes = {issue.rule_code for issue in doc.latest_result().issues.all()}
-    assert "balance_mismatch" in codes
+    assert "balance_mismatch" in codes  # the copy spoils the closing balance
+    decision = same_value.decide(the_question(doc), staff_user, same_value.KEEP_A)
+    copy_row = line(doc, 4)
+    assert copy_row.excluded_by_operator
+    assert copy_row.is_deleted is False
+    assert "Excluded by operator" in copy_row.status_reason
+    assert decision.balance_check_after_choice == "Reconciled"
+    codes = {issue.rule_code for issue in doc.latest_result().issues.all()}
+    assert "balance_mismatch" not in codes
     record = AuditLog.objects.filter(action=AuditAction.SAME_VALUE).get()
     assert record.metadata["choice"] == "keep_a"
     assert record.metadata["entries_compared"] == ["Line 3", "Line 4"]
     assert record.metadata["decision_id"] == decision.decision_id
-    assert record.metadata["balance_check_after_choice"] == "Not reconciled"
+    assert record.metadata["balance_check_after_choice"] == "Reconciled"
+    assert lifecycle.approve(doc, staff_user).status == DocumentStatus.APPROVED
 
 
-def test_the_prompt_says_when_only_both_rows_reconcile(user) -> None:
-    doc = extracted(user)
-    outcomes = same_value.balance_outcomes(the_question(doc))
-    assert outcomes == {"keep_a": False, "keep_b": False, "keep_both": True}
+def test_keep_both_is_recorded_as_not_reconciled(user, staff_user) -> None:
+    doc = extracted(user, COPIED)
+    decision = same_value.decide(the_question(doc), staff_user, same_value.KEEP_BOTH)
+    assert decision.balance_check_after_choice == "Not reconciled"
+    assert not line(doc, 4).excluded_by_operator
+
+
+def test_the_prompt_says_which_choices_reconcile(user) -> None:
+    outcomes = same_value.balance_outcomes(the_question(extracted(user, COPIED)))
+    assert outcomes == {"keep_a": True, "keep_b": True, "keep_both": False}
     assert same_value.balance_note(outcomes) == (
-        "The statement balance only matches when both rows are kept."
+        "The statement balance only matches when one of the two rows is kept."
     )
 
 
-def test_a_row_the_model_copied_twice_is_settled_by_keeping_one(user, staff_user) -> None:
-    data = copy.deepcopy(STATEMENT)
-    data["transactions"].insert(3, copy.deepcopy(data["transactions"][2]))  # copied twice
-    data["transactions"][3]["balance"] = "8050.00"
+def test_three_copies_are_settled_by_ticking_the_one_to_keep(user, staff_user) -> None:
+    data = copy.deepcopy(COPIED)
+    data["transactions"].insert(3, copy.deepcopy(data["transactions"][2]))
+    data["closing_balance"], data["transactions"][-1]["balance"] = "9235.00", "9235.00"
     doc = extracted(user, data)
-    [decision] = [d for d in same_value.open_decisions(doc) if len(d.entries) == 3]
+    decision = the_question(doc)
     assert same_value.choices_for(decision) == [("keep_selected", "Keep the ticked entries", True)]
     keys = [entry["key"] for entry in decision.entries]
-    same_value.decide(decision, staff_user, same_value.KEEP_SELECTED, keep=[keys[0], keys[2]])
-    assert [row.line_no for row in doc.latest_result().lines.filter(excluded_by_operator=True)] == [
-        4
-    ]
-    codes = {issue.rule_code for issue in doc.latest_result().issues.all()}
-    assert "balance_mismatch" not in codes
-
-
-def test_three_entries_need_at_least_one_kept(user, staff_user) -> None:
-    data = copy.deepcopy(STATEMENT)
-    data["transactions"].insert(3, copy.deepcopy(data["transactions"][2]))
-    doc = extracted(user, data)
-    [decision] = [d for d in same_value.open_decisions(doc) if len(d.entries) == 3]
     with pytest.raises(same_value.DecisionError):
         same_value.decide(decision, staff_user, same_value.KEEP_SELECTED, keep=[])
+    same_value.decide(decision, staff_user, same_value.KEEP_SELECTED, keep=[keys[0]])
+    excluded = doc.latest_result().lines.filter(excluded_by_operator=True)
+    assert [item.line_no for item in excluded] == [4, 5]
+    codes = {issue.rule_code for issue in doc.latest_result().issues.all()}
+    assert "balance_mismatch" not in codes
 
 
 def test_opposite_sides_are_not_flagged_unless_the_setting_says_so(
     user, other_user, settings
 ) -> None:
-    data = copy.deepcopy(STATEMENT)
-    data["transactions"][3].update(debit=None, credit="200.00", balance="8250.00")
+    data = no_balances(
+        [row("2026-11-05", "Correction", "50.00"), row("2026-11-05", "Correction", None, "50.00")]
+    )
     assert same_value.open_decisions(extracted(user, data)) == []
     settings.DOCUMENT_INTAKE = {**settings.DOCUMENT_INTAKE, "SAME_VALUE_OPPOSITE_SIDES": True}
     # Another client: the first statement is not compared with this one.
@@ -178,19 +221,18 @@ def test_a_second_upload_of_the_same_statement_asks_for_every_line(user) -> None
     extracted(user)
     again = extracted(user)  # a different file with the same transactions
     kinds = [decision.kind for decision in same_value.open_decisions(again)]
-    assert kinds.count("across_documents") == 6
-    assert kinds.count("within_document") == 1
+    assert kinds == ["across_documents"] * 6
 
 
 def test_the_rule_can_be_turned_off(user, settings) -> None:
     settings.DOCUMENT_INTAKE = {**settings.DOCUMENT_INTAKE, "SAME_VALUE_CHECK": False}
-    assert same_value.open_decisions(extracted(user)) == []
+    assert same_value.open_decisions(extracted(user, COPIED)) == []
 
 
 def test_editing_an_amount_away_retires_the_question(user, staff_user) -> None:
     from document_intake.services import review
 
-    doc = extracted(user)
+    doc = extracted(user, COPIED)
     decision = the_question(doc)
     review.edit_line(doc, line(doc, 4).pk, {"debit": Decimal("201.00")}, staff_user)
     decision.refresh_from_db()
@@ -199,13 +241,33 @@ def test_editing_an_amount_away_retires_the_question(user, staff_user) -> None:
 
 
 def test_a_new_extraction_asks_again(user, staff_user) -> None:
-    doc = extracted(user)
+    doc = extracted(user, COPIED)
     same_value.decide(the_question(doc), staff_user, same_value.KEEP_A)
     lifecycle.queue_reprocess(doc, staff_user)
-    run_extraction(doc.id, FakeProvider(copy.deepcopy(STATEMENT)))
+    run_extraction(doc.id, FakeProvider(copy.deepcopy(COPIED)))
     doc.refresh_from_db()
     assert len(same_value.open_decisions(doc)) == 1
     assert SameValueDecision.objects.count() == 2
+
+
+def test_a_question_asked_by_the_earlier_rule_goes_away(user, staff_user) -> None:
+    """Documents read before this change were asked about equal amounts alone. Opening the
+    review page, or approving, checks those questions again with the current rule."""
+    doc = extracted(user)
+    result = doc.latest_result()
+    entries = [
+        entry
+        for entry in same_value._entries(
+            doc, doc.effective_doc_type, {}, list(result.lines.all()), this=True
+        )
+        if entry["amount"] == "200.00"
+    ]
+    same_value._create(
+        result, same_value.Finding("within_document", Decimal("200.00"), "out", entries)
+    )
+    assert len(same_value.open_decisions(doc)) == 1
+    assert lifecycle.approve(doc, staff_user).status == DocumentStatus.APPROVED
+    assert SameValueDecision.objects.get().active is False  # kept for audit
 
 
 # ------------------------------------------------------------------ across documents
@@ -271,7 +333,7 @@ def test_the_same_pair_is_asked_once(user) -> None:
     extracted(user, receipt("250.00", "2026-11-04"), DocType.RECEIPT)
     validate_result(statement.latest_result())  # the statement is checked again later
     # The receipt already asks about this pair; the statement does not ask again.
-    assert [d.kind for d in same_value.open_decisions(statement)] == ["within_document"]
+    assert same_value.open_decisions(statement) == []
 
 
 def test_the_same_receipt_number_is_a_strong_warning(user) -> None:
@@ -286,7 +348,6 @@ def test_the_same_receipt_number_is_a_strong_warning(user) -> None:
 def test_the_same_file_uploaded_twice_asks(user, settings) -> None:
     settings.DOCUMENT_INTAKE = {**settings.DOCUMENT_INTAKE, "SKIP_EXTRACTION_FOR_DUPLICATES": False}
     first = extracted(user)
-    same_value.decide(the_question(first), user, same_value.KEEP_BOTH)
     second = extracted(user, duplicate_of=first)
     kinds = sorted(d.kind for d in same_value.open_decisions(second))
     assert "same_file" in kinds
@@ -303,10 +364,11 @@ def client_of(staff_user):
 
 
 def test_the_review_page_shows_the_prompt_and_the_answer_works(client_of, user) -> None:
-    doc = extracted(user)
+    doc = extracted(user, COPIED)
     page = client_of.get(reverse("document_intake:document-review", args=[doc.pk])).content.decode()
-    assert "Two entries with the same value (200.00) were found" in page
-    assert "Same value \u2013 ask" in page
+    assert "Lines 3 and 4 look like the same transaction" in page
+    assert "Possible duplicate \u2013 ask" in page
+    assert "Possible duplicate in this statement" in page
     assert "Keep Entry A only" in page
     assert "Review later" in page
     assert "Debit (Out)" in page
@@ -328,7 +390,7 @@ def test_the_api_lists_and_answers_the_question(staff_user) -> None:
 
     auth_client = APIClient()
     auth_client.force_authenticate(staff_user)
-    doc = extracted(staff_user)
+    doc = extracted(staff_user, COPIED)
     url = reverse("document_intake_api:document-result", kwargs={"pk": doc.pk})
     body = auth_client.get(url).json()
     [question] = body["same_value_decisions"]
@@ -350,7 +412,7 @@ def test_the_api_lists_and_answers_the_question(staff_user) -> None:
 
 
 def approved(user, staff_user, choice=same_value.KEEP_A):
-    doc = extracted(user)
+    doc = extracted(user, COPIED)
     same_value.decide(the_question(doc), staff_user, choice)
     return lifecycle.approve(doc, staff_user, acknowledge_errors=True)
 

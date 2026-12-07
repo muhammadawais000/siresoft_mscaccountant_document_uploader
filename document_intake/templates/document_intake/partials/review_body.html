@@ -77,7 +77,9 @@
             </td>
             {% endfor %}
             <td class="lines__state">
-              {% if line.same_value == "ask" %}
+              {% if line.same_value == "duplicate" %}
+              <a class="badge badge--warn" href="#same-value-title" title="This row looks like a copy of another row: choose which to keep">Possible duplicate – ask</a>
+              {% elif line.same_value == "ask" %}
               <a class="badge badge--warn" href="#same-value-title" title="Same value: choose which to keep">Same value – ask</a>
               {% elif line.same_value == "excluded" or line.excluded_by_operator %}
               <span class="badge" title="Left out of totals and exports; kept for audit">Excluded by operator</span>

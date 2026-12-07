@@ -112,6 +112,7 @@ def approve(
     with transaction.atomic():
         # Lock first so issues cannot change between the check and the approval.
         document = Document.objects.select_for_update().get(pk=document.pk)
+        same_value.recheck(document)
         pending = same_value.open_decisions(document)
         if pending:
             # Section 8: no override. The operator must choose which entries to keep.
