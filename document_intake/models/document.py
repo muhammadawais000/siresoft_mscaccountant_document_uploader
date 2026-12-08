@@ -91,6 +91,9 @@ class Document(SoftDeleteModel):
     )
     source_first_page = models.PositiveIntegerField(null=True, blank=True)
     source_last_page = models.PositiveIntegerField(null=True, blank=True)
+    # Every page of the file in this part, in the part's order: [8, 2] when an invoice's
+    # first page was scanned last. Empty for parts made before it was kept.
+    source_page_numbers = models.JSONField(default=list, blank=True)
 
     doc_type = models.CharField(max_length=32, choices=DocType.choices, default=DocType.AUTO)
     detected_doc_type = models.CharField(
@@ -149,7 +152,12 @@ class Document(SoftDeleteModel):
 
     @property
     def source_pages(self) -> str:
-        """ "page 2" or "pages 2-3" of the file this part was split from; "" otherwise."""
+        """ "page 2", "pages 2-3" or "pages 8, 2" of the file this part was split from;
+        "" otherwise."""
+        if self.source_page_numbers:
+            from document_intake.extraction.page_split import pages_label
+
+            return pages_label(self.source_page_numbers)
         first, last = self.source_first_page, self.source_last_page
         if first is None:
             return ""

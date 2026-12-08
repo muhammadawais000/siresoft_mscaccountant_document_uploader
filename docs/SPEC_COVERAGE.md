@@ -54,6 +54,20 @@ exported. To see how a file would be split, on the server:
 `python manage.py inspect_split file.pdf` (add `--text` for the text as read; it prints the
 document's lines, for the operator only).
 
+**Pages scanned apart.** A later page ("Page 2 of 2") whose invoice number is plainly
+another one (more than one character apart: one misread character still counts as the
+same) does not join the invoice before it. When that invoice's first page is elsewhere in
+the file with the same number and page counts that fit, the two are one part, in the
+invoice's order ("supplier invoices (pages 8, 2).pdf", `source_page_numbers` [8, 2]).
+
+**"Continued" and bare invoice labels.** "CONTINUED" at the foot of a page (a
+distributor's order-total box) keeps the next page in the same invoice unless that page
+plainly prints another invoice number; "continued" near the top of a page, or "continued
+from", marks a later page. The invoice number is also read after a bare "INVOICE" label
+("INVOICE: 6331004", "INVOICE 06344713", or the number alone on the line under it), and a
+number OCR read with one character more or less ("106344713") is the same invoice; a
+changed character (19218, 19219) is another.
+
 **Long scans.** OCR reads every page of a scan (up to `INTAKE_MAX_PAGES`), so a file of
 several invoices is split even when it has more pages than the model takes at once. A
 receipt or invoice that is still too long is read from its first pages: at most

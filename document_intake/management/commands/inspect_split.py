@@ -64,6 +64,7 @@ class Command(BaseCommand):
             out(f"  total with an amount: {page_split.has_total(page)}")
             out(f"    {_first_line(page, page_split.TOTAL)}")
             out(f"  page count: {page_split.page_of(page) or '-'}")
+            out(f"  CONTINUED at the foot (next page joins): {page_split.continues_on_next(page)}")
             out(f"  invoice number: {page_split.invoice_number(page) or '-'}")
             if options["text"]:
                 out("  text:")

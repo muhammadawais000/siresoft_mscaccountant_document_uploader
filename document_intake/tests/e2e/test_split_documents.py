@@ -495,3 +495,155 @@ def test_the_ocr_resolution_comes_from_the_environment(monkeypatch) -> None:
     finally:
         monkeypatch.delenv("INTAKE_OCR_DPI")
         importlib.reload(base)
+
+
+# A cash-and-carry's invoices, as a client scanned them: one invoice's first page ("Page 1
+# of 2") came last in the file and its second page ("Page 2 of 2", with the totals) second.
+def wholesale_page(number: str, page: int, of: int, total: str = "") -> str:
+    totals = f"SubTotal: {total}\nTotal: {total}" if total else ""
+    return f"""Page {page} of {of}
+BAYVIEW CASH & CARRY INVOICE#
+{number}
+SHIP TO: BILL TO: DATE
+Cedar Grill 12 Lake Rd 08/21/2025
+QTY Code Product Description UOM Price Extension Tax
+{"5.00 OIL087 Vegetable Oil Box [16 Lt] $34.99 $174.95 $0.00" if page == 1 else ""}
+{totals}
+"""
+
+
+SCANNED_APART = [
+    wholesale_page("93495506", 1, 1, "$1,056.35"),
+    wholesale_page("93446042", 2, 2, "$1,274.40"),
+    wholesale_page("93422784", 1, 2),
+    wholesale_page("93422784", 2, 2, "$1,332.42"),
+    wholesale_page("93406763", 1, 1, "$152.49"),
+    wholesale_page("93471585", 1, 2),
+    wholesale_page("93471585", 2, 2, "$1,390.27"),
+    wholesale_page("93446042", 1, 2),
+]
+
+
+def test_an_invoice_scanned_apart_is_put_together_in_its_own_order() -> None:
+    assert page_split.page_groups(SCANNED_APART) == [[1], [3, 4], [5], [6, 7], [8, 2]]
+
+
+def test_a_later_page_of_another_invoice_does_not_join_the_one_before() -> None:
+    pages = [SCANNED_APART[0], SCANNED_APART[1]]  # its first page is not in the file
+    assert page_split.page_groups(pages) == [[1], [2]]
+
+
+def test_one_misread_character_is_still_the_same_invoice() -> None:
+    first = wholesale_page("93422784", 1, 2)
+    second = wholesale_page("93422764", 2, 2, "$1,332.42")  # OCR: 8 read as 6
+    assert page_split.page_groups([first, second]) == [[1, 2]]
+    assert page_split.nearly_same("18876", "1887")
+    assert not page_split.nearly_same("93495506", "93446042")
+
+
+def test_pages_apart_are_not_joined_when_their_counts_do_not_fit() -> None:
+    # The same number on two "Page 2 of 2" pages: not one invoice's first and second page.
+    pages = [
+        wholesale_page("93446042", 1, 2),
+        wholesale_page("93446042", 2, 2, "$1,274.40"),
+        wholesale_page("93495506", 1, 1, "$1,056.35"),
+        wholesale_page("93446042", 2, 2, "$1,274.40"),
+    ]
+    assert page_split.page_groups(pages) == [[1, 2], [3], [4]]
+
+
+def test_pages_not_in_a_row_are_labelled_one_by_one() -> None:
+    assert page_split.pages_label([8, 2]) == "pages 8, 2"
+    assert page_split.pages_label([3, 4]) == "pages 3-4"
+
+
+@pytest.mark.django_db
+def test_the_part_of_pages_scanned_apart_holds_them_in_order(user):
+    parent = upload(user, SCANNED_APART)
+    run_extraction(parent.id, FakeProvider(dict(ANSWER)))
+    parent.refresh_from_db()
+    assert parent.status == DocumentStatus.SPLIT
+    parts = Document.objects.filter(split_from=parent)
+    assert parts.count() == 5
+    part = parts.get(source_first_page=8)
+    assert part.source_page_numbers == [8, 2]
+    assert part.source_pages == "pages 8, 2"
+    assert part.original_filename == "supplier invoices (pages 8, 2).pdf"
+    with part.file.open("rb") as fp:
+        data = fp.read()
+    assert page_count(data) == 2
+    from document_intake.extraction import sources
+
+    text = sources.read_pdf_text(io.BytesIO(data)).text
+    assert text.index("Page 1 of 2") < text.index("Page 2 of 2")
+
+
+# A food distributor's invoices: three or four pages each, every page with the full header,
+# "PAGE 1" only in a box, and "CONTINUED" at the foot of every page but the last, which has
+# the order total instead. The number is printed "INVOICE 06344713" and, on some pages, is
+# hidden under a black mark.
+def distributor_page(number: str, page: int, last: bool, total: str = "3279.72") -> str:
+    head = f"INVOICE {number}" if number else "INVOIC"
+    foot = f"ORDER TOTAL\nTOTAL COMMANDE $ {total}" if last else "ORDER TOTAL\nCONTINUED"
+    return f"""{head}
+NORTHWAY FOODS 7055 KENNEDY ROAD
+CUSTOMER PURCHASE ORDER NO. TERMS MEMO CODE INVOICE DATE PAGE
+NET 01 001 1000136048 KLD 2025 09 23 {page}
+SOLD TO: 1921770 ONTARIO INC SHIP TO: CEDAR GRILL
+INVOICE ATTENTION NOTE:
+ITEM NO. QTY DESCRIPTION PRICE EXTENSION
+7333647 1 1 CHEESE FETA HARD 32.01 32.01
+Total 32.01
+7301359 3 3 CONTAINER 8X8 36.00 108.00
+PICK CHECK ROUTE STOP
+2469 12
+{foot}
+"""
+
+
+def distributor_file() -> list[str]:
+    pages = []
+    for number, count in (("06344713", 3), ("06338175", 3), ("6331004", 3), ("6324764", 4)):
+        for page in range(1, count + 1):
+            pages.append(distributor_page(number, page, last=page == count))
+    pages[1] = pages[1].replace("06344713", "106344713")  # OCR: one character more
+    pages[4] = distributor_page("", 2, last=False)  # number under a black mark
+    return pages
+
+
+def test_continued_at_the_foot_keeps_the_next_page_in_the_invoice() -> None:
+    pages = distributor_file()
+    assert page_split.continues_on_next(pages[0])
+    assert not page_split.later_page(pages[0])
+    assert page_split.page_groups(pages) == [[1, 2, 3], [4, 5, 6], [7, 8, 9], [10, 11, 12, 13]]
+
+
+def test_continued_without_any_invoice_number_still_groups_the_pages() -> None:
+    pages = [distributor_page("", n % 3 + 1, last=n % 3 == 2) for n in range(6)]
+    assert page_split.page_groups(pages) == [[1, 2, 3], [4, 5, 6]]
+
+
+def test_continued_at_the_top_is_a_later_page() -> None:
+    first = "Northway Foods Invoice\nInvoice # P20001\nItem 10.00\nItem 12.00\nItem 13.00"
+    second = "Invoice P20001 - continued\nItem 14.00\nItem 15.00\nItem 16.00\nTotal $49.00"
+    assert page_split.later_page(second)
+    assert not page_split.continues_on_next(second)
+    assert page_split.page_groups([first, second, FOUR[0]]) == [[1, 2], [3]]
+
+
+def test_the_number_after_a_bare_invoice_label() -> None:
+    assert page_split.invoice_number("INVOICE 06344713\nNORTHWAY FOODS") == "06344713"
+    assert page_split.invoice_number("INVOICE: 6331004") == "6331004"
+    assert page_split.invoice_number("INVOICE\n06344713\nNORTHWAY FOODS") == "06344713"
+    assert page_split.invoice_number("Invoice No.\n93495506") == "93495506"
+    assert page_split.invoice_number("Invoice Number: INV-20391") == "INV-20391"
+    # Not a number: a word after the label, or an address or phone under it.
+    assert page_split.invoice_number("Invoice To Ship To\nStore 12 10100001") == ""
+    assert page_split.invoice_number("INVOICE\nTel 647-719-7005") == ""
+
+
+def test_one_character_more_is_the_same_number_a_changed_one_is_not() -> None:
+    assert page_split.same_number("06344713", "106344713")
+    assert not page_split.same_number("19218", "19219")
+    sequential = [header_page("19218", "$535.00"), header_page("19219", "$545.00")]
+    assert page_split.page_groups(sequential) == [[1], [2]]

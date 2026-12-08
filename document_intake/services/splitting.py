@@ -76,6 +76,7 @@ def split_document(
                     split_from=document,
                     source_first_page=pages[0],
                     source_last_page=pages[-1],
+                    source_page_numbers=list(pages),
                 )
                 # The storage name is built from the part's own id (see document_upload_to).
                 part.file.save(part.original_filename, ContentFile(content), save=False)

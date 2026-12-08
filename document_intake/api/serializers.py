@@ -78,6 +78,7 @@ class DocumentSerializer(serializers.ModelSerializer[Document]):
             "split_from",
             "source_first_page",
             "source_last_page",
+            "source_page_numbers",
         )
         read_only_fields = fields
 
