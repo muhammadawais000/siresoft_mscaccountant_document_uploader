@@ -429,3 +429,69 @@ def test_a_totals_block_ends_an_invoice_even_without_readable_amounts() -> None:
 
 def test_an_items_page_without_a_totals_block_does_not_end_the_invoice() -> None:
     assert not page_split.ends_document(HEAD)  # "Total Quantity" is not a totals block
+
+
+# A meat supplier's invoices, one per page, each with a pen circle over the invoice number
+# and the total. Tesseract read the printed labels but not, on most pages, the number or
+# the amount: the header block alone must tell the invoices apart.
+def header_page(number: str, total: str) -> str:
+    return f"""INVOICE
+NORTHFIELD MEATS LTD.
+BILL TO INVOICE # {number}
+Cedar Grill INVOICE DATE 31/08/2025
+QTY DESCRIPTION UNIT PRICE AMOUNT
+100 4 Boxes Chicken 10.70 1,070.00
+TOTAL {total}
+TERMS & CONDITIONS
+Payment is due on delivery.
+"""
+
+
+def test_a_header_block_starts_an_invoice_when_number_and_total_are_not_read() -> None:
+    blotted = header_page("", "")  # neither the number nor the amount read
+    assert not page_split.has_total(blotted)
+    assert page_split.invoice_number(blotted) == ""
+    assert page_split.header_block(blotted)
+    pages = [
+        header_page("", "$1,070.00"),
+        header_page("19185", ""),
+        header_page("19144", ""),
+        blotted,
+        blotted,
+        blotted,
+        header_page("19028", "$535.00"),
+    ]
+    assert page_split.page_groups(pages) == [[n] for n in range(1, 8)]
+
+
+def test_a_header_block_repeating_the_number_is_the_same_invoice() -> None:
+    first = header_page("19185", "")
+    second = header_page("19185", "$802.50")
+    assert page_split.page_groups([first, second]) == [[1, 2]]
+
+
+def test_a_later_page_with_the_header_is_the_same_invoice() -> None:
+    first = header_page("", "")
+    second = header_page("", "$802.50") + "Page 2 of 2"
+    assert not page_split.header_block(second)
+    assert page_split.page_groups([first, second]) == [[1, 2]]
+
+
+def test_terms_on_the_back_are_not_a_header_block() -> None:
+    terms = "Terms: this invoice is payable on receipt. Invoice date is the date of delivery."
+    assert not page_split.header_block(terms)
+    pages = [header_page("19185", "$802.50"), terms, header_page("19144", "$535.00")]
+    assert page_split.page_groups(pages) == [[1, 2], [3]]
+
+
+def test_the_ocr_resolution_comes_from_the_environment(monkeypatch) -> None:
+    import importlib
+
+    from config.settings import base
+
+    monkeypatch.setenv("INTAKE_OCR_DPI", "200")
+    try:
+        assert importlib.reload(base).DOCUMENT_INTAKE["OCR_DPI"] == 200
+    finally:
+        monkeypatch.delenv("INTAKE_OCR_DPI")
+        importlib.reload(base)

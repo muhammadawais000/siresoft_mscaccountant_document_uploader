@@ -34,6 +34,7 @@ for _key in (
     "OLLAMA_VISION_NUM_GPU",
     "CHAT_MODEL",
     "OCR_PARALLEL_PAGES",
+    "OCR_DPI",
     "OCR_ENGINE",
     "PADDLE_OCR_LANG",
     "PADDLE_OCR_CPU_THREADS",

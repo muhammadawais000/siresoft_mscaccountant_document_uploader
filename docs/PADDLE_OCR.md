@@ -17,6 +17,7 @@ In `.env.server`:
 INSTALL_PADDLE=true
 INTAKE_OCR_ENGINE=paddle
 # INTAKE_PADDLE_OCR_CPU_THREADS=8
+INTAKE_OCR_DPI=200
 ```
 
 Then build and restart. The image grows by about 1.2 GB plus the model files, which are
@@ -54,6 +55,12 @@ takes disk space.
 | `INTAKE_PADDLE_OCR_CPU_THREADS` | 8 | CPU threads per Celery process |
 | `INTAKE_PADDLE_OCR_LANG` | `en` | recognition language |
 | `INTAKE_PADDLE_OCR_MKLDNN` | false | oneDNN speed-up for Intel CPUs (see below) |
+| `INTAKE_OCR_DPI` | 300 | resolution scans are rendered at for OCR (Tesseract and PaddleOCR) |
+
+**Speed.** On a scanned invoice page PaddleOCR took about 52 s at 300 DPI and 25 s at
+200 DPI, with the same invoice number and total read. 16 threads instead of 8 made no
+difference (it stayed near 9 cores without oneDNN), and oneDNN failed on that build.
+Tesseract reads small print better at 300 DPI: lower it only with PaddleOCR.
 
 `PADDLE_OCR_MIN_SCORE` (0.3, in `DOCUMENT_INTAKE`): lines PaddleOCR is less sure of are
 left out, as Tesseract leaves out words it could not read.

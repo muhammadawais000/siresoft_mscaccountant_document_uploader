@@ -206,6 +206,9 @@ for _key, _var in (
     ("OLLAMA_VISION_NUM_GPU", "OLLAMA_VISION_NUM_GPU"),
     # Pages of one scan read by Tesseract at the same time (1: one after another).
     ("OCR_PARALLEL_PAGES", "INTAKE_OCR_PARALLEL_PAGES"),
+    # Scans are rendered at this resolution for OCR (default 300). 200 halves PaddleOCR's
+    # time per page; Tesseract reads small print better at 300.
+    ("OCR_DPI", "INTAKE_OCR_DPI"),
     # PaddleOCR threads per worker process (INTAKE_OCR_ENGINE=paddle).
     ("PADDLE_OCR_CPU_THREADS", "INTAKE_PADDLE_OCR_CPU_THREADS"),
     # Same-value entries of other documents are compared within +/- this many days.

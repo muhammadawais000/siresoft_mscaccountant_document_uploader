@@ -60,6 +60,7 @@ class Command(BaseCommand):
             out(f"\n--- Page {number} ({sources.readable_chars(page)} characters)")
             out(f"  heading (starts a document): {page_split.starts_document(page)}")
             out(f"    {_first_line(page, page_split.HEADING)}")
+            out(f"  header block (Bill To + Invoice #/Date): {page_split.header_block(page)}")
             out(f"  total with an amount: {page_split.has_total(page)}")
             out(f"    {_first_line(page, page_split.TOTAL)}")
             out(f"  page count: {page_split.page_of(page) or '-'}")

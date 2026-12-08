@@ -14,7 +14,10 @@ Pages are grouped from their own text (the PDF text layer, else OCR), without th
   of 2"), or when it has an invoice or receipt heading of its own and is not marked as a
   later page ("Page 2 of 3", "continued"); either way it must not repeat the invoice number
   of the page before it. A heading page with an invoice number other than the one before
-  it always starts a new document, even when OCR could not read the totals.
+  it always starts a new document, even when OCR could not read the totals. So does a page
+  with an invoice's header block: "Bill To" (or "Sold To", "Invoice To") with an "Invoice
+  #" or "Invoice Date" label. Those labels are printed large and rarely under a pen mark,
+  so they are read when the number and the total are not.
 * Any other page belongs to the document before it (a second page of items, terms printed
   on the back), and so does a part with neither a total nor an invoice heading (a
   back-order list printed "Page 1 of 1").
@@ -109,6 +112,23 @@ def starts_document(text: str) -> bool:
     return HEADING.search(text) is not None and _LATER_PAGE.search(text) is None
 
 
+_ADDRESSEE = re.compile(r"(?i)\b(bill|sold|invoice)\s*to\b")
+_INVOICE_LABEL = re.compile(
+    r"(?i)(nvoice|\breceipt|\binv)\s*(#|no\.?|number|num\.?)|\binvoice\s*date\b"
+)
+
+
+def header_block(text: str) -> bool:
+    """An invoice's own header: who it is billed to, with an invoice number or date label,
+    on a page not marked as a later page ("Page 2 of 3", "continued"). Terms printed on the
+    back mention "invoice" but have no such block."""
+    return (
+        _ADDRESSEE.search(text) is not None
+        and _INVOICE_LABEL.search(text) is not None
+        and _LATER_PAGE.search(text) is None
+    )
+
+
 def _candidates(text: str) -> list[str]:
     found = []
     for token in re.split(r"[\s|]+", text):
@@ -157,6 +177,7 @@ def page_groups(pages: Sequence[str]) -> list[list[int]]:
             not same_invoice
             and (
                 first_page(text)
+                or header_block(text)
                 or (other_invoice and starts_document(text))
                 or (finished and starts_document(text) and (ends_document(text) or not next_starts))
             )
