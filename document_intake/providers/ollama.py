@@ -13,6 +13,7 @@ from __future__ import annotations
 import base64
 import json
 import logging
+import re
 import time
 from typing import Any
 
@@ -20,7 +21,12 @@ import httpx
 import jsonschema
 
 from document_intake.conf import intake_settings
-from document_intake.exceptions import ExtractionError, MalformedModelOutput, ProviderUnavailable
+from document_intake.exceptions import (
+    ContextTooSmall,
+    ExtractionError,
+    MalformedModelOutput,
+    ProviderUnavailable,
+)
 
 from .base import (
     ChatReply,
@@ -232,6 +238,15 @@ class OllamaProvider(ExtractionProvider):
                 f"Ollama returned HTTP {response.status_code}: {_reason(response)}"
             )
         if response.status_code >= 400:
+            reason = _reason(response)
+            size = _CONTEXT_SIZE.search(reason)
+            if size is not None:
+                # Too many page images for the context window: the caller may send fewer.
+                raise ContextTooSmall(
+                    f"Ollama rejected the request (HTTP {response.status_code}): {reason}",
+                    requested=int(size.group(1)),
+                    available=int(size.group(2)),
+                )
             raise ExtractionError(
                 f"Ollama rejected the request (HTTP {response.status_code}): {_reason(response)}"
             )
@@ -271,6 +286,10 @@ class OllamaProvider(ExtractionProvider):
                 f"The model output does not match the schema at {path}."
             ) from exc
         return shaped
+
+
+# Ollama: "request (17444 tokens) exceeds the available context size (12288 tokens)".
+_CONTEXT_SIZE = re.compile(r"\((\d+) tokens\) exceeds the available context size \((\d+) tokens\)")
 
 
 def _count(value: Any) -> int | None:

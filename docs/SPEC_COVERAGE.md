@@ -54,6 +54,14 @@ exported. To see how a file would be split, on the server:
 `python manage.py inspect_split file.pdf` (add `--text` for the text as read; it prints the
 document's lines, for the operator only).
 
+**Long scans.** OCR reads every page of a scan (up to `INTAKE_MAX_PAGES`), so a file of
+several invoices is split even when it has more pages than the model takes at once. A
+receipt or invoice that is still too long is read from its first pages: at most
+`INTAKE_MAX_VISION_PAGES`, and fewer when Ollama says the page images do not fit its
+context window (`OLLAMA_NUM_CTX`; asked again with about three quarters of the window
+for the pages). The pages left out are named in a warning (`pages_not_read`) and on the
+review screen, to be uploaded separately. Bank and card statements still need every page.
+
 **3.1 Two views of debit and credit.** The review screen shows the statement as printed; the
 proposed journal entries (`services/journal.py`) are in the company's books: money into the
 bank is Debit Bank, a card purchase is Debit Expense / Credit Credit Card, and so on.

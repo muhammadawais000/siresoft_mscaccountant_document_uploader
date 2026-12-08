@@ -94,6 +94,15 @@
       a file that held several documents.
     </div>
   {% endif %}
+  {% with unread=result.structured_data.pages_not_read %}
+  {% if unread %}
+    <div class="notice notice--warn">
+      {% if unread.first == unread.last %}Page {{ unread.first }}{% else %}Pages {{ unread.first }}-{{ unread.last }}{% endif %}
+      of this scan {% if unread.first == unread.last %}was{% else %}were{% endif %} not read: the model takes {{ unread.read }} page images at once.
+      Upload {% if unread.first == unread.last %}that page{% else %}those pages{% endif %} separately as a document of their own.
+    </div>
+  {% endif %}
+  {% endwith %}
   {% if in_progress %}
     {# Ask every few seconds. "204 No Content" = still running; when done the server reloads the page. #}
     <div class="notice notice--info" role="status"

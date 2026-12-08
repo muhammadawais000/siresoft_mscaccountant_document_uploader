@@ -41,6 +41,19 @@ class MalformedModelOutput(ExtractionError):
     code = "malformed_model_output"
 
 
+class ContextTooSmall(ExtractionError):
+    """The request (page images and prompt) is larger than the model's context window.
+
+    ``requested`` and ``available`` are token counts as the provider gave them."""
+
+    code = "context_too_small"
+
+    def __init__(self, message: str, *, requested: int, available: int) -> None:
+        super().__init__(message)
+        self.requested = requested
+        self.available = available
+
+
 class DocumentTooLarge(IntakeError):
     """The document has more pages than MAX_PAGES."""
 

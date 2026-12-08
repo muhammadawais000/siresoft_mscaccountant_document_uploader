@@ -201,7 +201,13 @@ def ocr_pdf_words(data: bytes) -> list[list[dict[str, Any]]]:
     it loads), as words with their position in points (``ocr_layout``), for the column
     reader. Pages are rendered at OCR_DPI, sharper than the images sent to the vision
     model. Raises OSError / SubprocessError when Tesseract cannot run, ExtractionError for
-    an unreadable PDF."""
+    an unreadable PDF, DocumentTooLarge for more than MAX_VISION_PAGES pages (a statement
+    is read whole or not at all)."""
+    try:
+        count = page_count(data, "application/pdf")
+    except ExtractionError:
+        count = 0  # unreadable: _pdf_pngs says so, as before
+    _check_vision_pages(count)
     dpi = int(intake_settings.OCR_DPI)
     command = [
         str(intake_settings.OCR_COMMAND),
@@ -236,13 +242,12 @@ def ocr_pdf_words(data: bytes) -> list[list[dict[str, Any]]]:
 
 def _pdf_pngs(data: bytes, dpi: int) -> Iterator[bytes]:
     """Each page of a scanned PDF as PNG at ``dpi``, full size, one page at a time.
-    Raises ExtractionError (unreadable PDF) or DocumentTooLarge (MAX_VISION_PAGES)."""
+    Raises ExtractionError (unreadable PDF)."""
     try:
         pdf = pdfium.PdfDocument(data)
     except pdfium.PdfiumError as exc:
         raise ExtractionError("The PDF is encrypted or cannot be read.") from exc
     try:
-        _check_vision_pages(len(pdf))
         for index in range(len(pdf)):
             page = pdf[index]
             try:
@@ -272,7 +277,11 @@ def ocr_images(images: tuple[bytes, ...] | list[bytes]) -> str:
 def ocr_pdf_text(data: bytes) -> str:
     """A scanned PDF's pages read by OCR like ``ocr_images``, but rendered again at OCR_DPI:
     the page images for the vision model can be small (900 px on an 8 GB GPU), too small for
-    Tesseract to read the amounts in a shaded summary box."""
+    Tesseract to read the amounts in a shaded summary box.
+
+    Every page is read, also past MAX_VISION_PAGES: OCR runs one page at a time, and its
+    text is what splits a file of several invoices (the file's size is limited by MAX_PAGES
+    at upload)."""
     if not intake_settings.OCR_ENABLED:
         return ""
     try:
@@ -303,6 +312,11 @@ def _ocr_text(pngs: Iterator[bytes]) -> str:
 def _joined(pages: list[str]) -> str:
     if not any(readable_chars(page) for page in pages):
         return ""
+    return joined_pages(pages)
+
+
+def joined_pages(pages: Sequence[str]) -> str:
+    """Pages as one text with "--- Page n ---" markers, numbered from 1."""
     return "\n\n".join(f"--- Page {i} ---\n{page}" for i, page in enumerate(pages, 1))
 
 
@@ -340,17 +354,23 @@ def _check_vision_pages(count: int) -> None:
         )
 
 
-def render_pdf_pages(data: bytes) -> list[bytes]:
-    """Render each PDF page to PNG bytes at RENDER_DPI."""
+def render_pdf_pages(data: bytes, *, first: int | None = None) -> list[bytes]:
+    """Render each PDF page to PNG bytes at RENDER_DPI.
+
+    ``first``: only the first pages, at most that many, and no DocumentTooLarge for the
+    rest (the caller says which pages were not read). Without it, a file of more than
+    MAX_VISION_PAGES pages raises DocumentTooLarge."""
     try:
         pdf = pdfium.PdfDocument(data)
     except pdfium.PdfiumError as exc:
         raise ExtractionError("The PDF is encrypted or cannot be read.") from exc
     try:
-        _check_vision_pages(len(pdf))
+        if first is None:
+            _check_vision_pages(len(pdf))
+        count = len(pdf) if first is None else min(len(pdf), max(first, 0))
         scale = int(intake_settings.RENDER_DPI) / 72
         images = []
-        for index in range(len(pdf)):
+        for index in range(count):
             page = pdf[index]
             try:
                 images.append(_to_png(page.render(scale=scale).to_pil()))

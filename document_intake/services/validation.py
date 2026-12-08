@@ -260,6 +260,25 @@ def classification_issues(classification: Mapping[str, Any]) -> list[Issue]:
     ]
 
 
+def pages_not_read(data: Mapping[str, Any]) -> list[Issue]:
+    """A long scan read from its first pages only (extraction ``pages_not_read``): the rest
+    is not in this result and is uploaded as a document of its own."""
+    unread = data.get("pages_not_read") or {}
+    if not unread:
+        return []
+    first, last, read = unread.get("first"), unread.get("last"), unread.get("read")
+    pages = f"Page {first}" if first == last else f"Pages {first}-{last}"
+    return [
+        Issue(
+            "pages_not_read",
+            Sev.WARNING,
+            f"{pages} of this scan were not read: the model takes {read} page images at "
+            "once. Anything printed only there (more items, the totals) is missing here. "
+            "Upload those pages separately as a document of their own.",
+        )
+    ]
+
+
 def _key(issue: Issue | ValidationIssue) -> IssueKey:
     return (issue.rule_code, issue.field_key or "", issue.line_no, issue.message)
 
@@ -284,6 +303,7 @@ def validate_result(result: ExtractionResult) -> list[ValidationIssue]:
     if family(doc_type) == "receipt_invoice":
         found += amounts_not_in_text(result.raw_text, field_rows, fields)
         found += subtotal_set_aside(result.structured_data, fields)
+    found += pages_not_read(result.structured_data or {})
     if doc_type == DocType.BANK_STATEMENT:
         found += bank_totals(result.structured_data, lines)
     if family(doc_type) == "statement":

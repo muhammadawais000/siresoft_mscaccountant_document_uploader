@@ -11,16 +11,21 @@ import io
 import logging
 import time
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from django.db import connection, transaction
 from django.db.models import Max
 
 from document_intake.conf import intake_settings
-from document_intake.exceptions import DocumentTooLarge, ExtractionError, InvalidTransition
+from document_intake.exceptions import (
+    ContextTooSmall,
+    DocumentTooLarge,
+    ExtractionError,
+    InvalidTransition,
+)
 from document_intake.extraction import (
     invoice_text,
     parsing,
@@ -30,6 +35,7 @@ from document_intake.extraction import (
     sources,
     type_evidence,
 )
+from document_intake.extraction import statement_processor as processor
 from document_intake.models import (
     AuditAction,
     DocType,
@@ -40,7 +46,12 @@ from document_intake.models import (
     ExtractionMethod,
     ExtractionResult,
 )
-from document_intake.providers.base import ExtractionProvider, ModelRequest, get_provider
+from document_intake.providers.base import (
+    ExtractionProvider,
+    ModelRequest,
+    ModelResponse,
+    get_provider,
+)
 from document_intake.signals import document_extracted
 
 from . import (
@@ -77,6 +88,23 @@ class PreparedInput:
         return self.method in (ExtractionMethod.VISION, ExtractionMethod.VISION_OCR)
 
     @property
+    def pages_not_read(self) -> tuple[int, int] | None:
+        """(first, last) of the scanned pages the model does not see; None when it sees all.
+
+        A scan longer than MAX_VISION_PAGES, or than the model's context window holds, is
+        read from its first pages only (``first_pages``)."""
+        if not self.vision or len(self.images) >= self.page_count:
+            return None
+        return len(self.images) + 1, self.page_count
+
+    def first_pages(self, count: int) -> PreparedInput:
+        """Only the first ``count`` page images, and the OCR text of those pages: the answer
+        is checked against the pages the model saw, not against pages it did not."""
+        pages = processor.split_pages(self.ocr_text)[:count] if self.ocr_text else []
+        ocr = sources.joined_pages(pages) if pages else ""
+        return replace(self, images=self.images[:count], ocr_text=ocr)
+
+    @property
     def checking_text(self) -> str:
         """The text the model's answer is checked against: the PDF's own text, or OCR."""
         return self.text or self.ocr_text
@@ -97,7 +125,10 @@ def prepare_input(data: bytes, mime_type: str) -> PreparedInput:
                     "The PDF text is longer than the configured model context allows."
                 )
             return PreparedInput(ExtractionMethod.PDF_TEXT, pdf.page_count, text=text, pdf=data)
-        return _vision(pdf.page_count, sources.render_pdf_pages(data), pdf=data)
+        # The model gets at most MAX_VISION_PAGES page images; OCR reads every page, so a
+        # file of several invoices is still split, and the rest is reported as not read.
+        first = int(intake_settings.MAX_VISION_PAGES)
+        return _vision(pdf.page_count, sources.render_pdf_pages(data, first=first), pdf=data)
     if mime_type.startswith("image/"):
         return _vision(1, sources.load_image(data))
     raise ExtractionError(f"No extraction route for content type {mime_type}.")
@@ -120,14 +151,59 @@ def _request(prepared: PreparedInput, task: str, schema: dict[str, Any]) -> Mode
     return ModelRequest(system, prompts.text_user_prompt(task, prepared.text), schema)
 
 
+# The share of the context window page images may fill when fewer are sent: the rest is
+# left for the prompt and the answer.
+CONTEXT_SHARE_FOR_PAGES = 0.75
+
+
+def pages_that_fit(pages: int, requested: int, available: int) -> int:
+    """How many of ``pages`` page images fit a context window of ``available`` tokens,
+    when all of them with the prompt came to ``requested``. Each page is counted with its
+    share of the prompt, so the estimate errs on the side of fewer pages."""
+    if pages < 1 or requested < 1:
+        return 0
+    per_page = requested / pages
+    return int(available * CONTEXT_SHARE_FOR_PAGES // per_page)
+
+
+def ask_fitting(
+    prepared: PreparedInput, ask: Callable[[PreparedInput], ModelResponse]
+) -> tuple[ModelResponse, PreparedInput]:
+    """``ask`` the model; when the page images do not fit its context window, ask again
+    with the first pages only. Returns the answer and the input it was given."""
+    while True:
+        try:
+            return ask(prepared), prepared
+        except ContextTooSmall as exc:
+            count = len(prepared.images)
+            fit = min(pages_that_fit(count, exc.requested, exc.available), count - 1)
+            if not prepared.vision or fit < 1:
+                raise
+            logger.info(
+                "page images do not fit the context window",
+                extra={"pages": count, "sent": fit, "context": exc.available},
+            )
+            prepared = prepared.first_pages(fit)
+
+
 def classify(provider: ExtractionProvider, prepared: PreparedInput) -> str:
     """Ask the model which of the four document types this is."""
+    return classify_fitting(provider, prepared)[0]
+
+
+def classify_fitting(
+    provider: ExtractionProvider, prepared: PreparedInput
+) -> tuple[str, PreparedInput]:
+    """``classify``, and the input the model could take (fewer pages of a long scan)."""
     if not intake_settings.FEATURE_AUTO_CLASSIFY:
         raise ExtractionError("Auto-detect is disabled; choose a document type.")
-    response = provider.complete_json(
-        _request(prepared, prompts.CLASSIFY_PROMPT, schemas.CLASSIFICATION_SCHEMA)
+    response, used = ask_fitting(
+        prepared,
+        lambda given: provider.complete_json(
+            _request(given, prompts.CLASSIFY_PROMPT, schemas.CLASSIFICATION_SCHEMA)
+        ),
     )
-    return str(response.data["doc_type"])
+    return str(response.data["doc_type"]), used
 
 
 def _start(document_id: uuid.UUID | str) -> Document | None:
@@ -201,17 +277,31 @@ def _extract(
     with document.file.open("rb") as fp:
         data = fp.read()
     prepared = prepare_input(data, document.mime_type)
+    every_page = prepared.checking_text  # OCR of a long scan: also the pages not sent
 
     doc_type = document.doc_type
     detected = ""
     if doc_type == DocType.AUTO:
-        detected = doc_type = classify(provider, prepared)
+        detected, used = classify_fitting(provider, prepared)
+        doc_type = detected
+        if used is not prepared:
+            prepared = used  # the model takes no more pages than this at once
 
     # Several invoices or receipts in one PDF: each becomes its own document, read alone.
-    parts = splitting.parts_of(document, doc_type, prepared.checking_text)
+    parts = splitting.parts_of(document, doc_type, every_page)
     if parts:
         splitting.split_document(document, data, parts, detected)
         return None
+
+    unread = prepared.pages_not_read
+    if unread is not None:
+        if doc_type in (DocType.BANK_STATEMENT, DocType.CREDIT_CARD_STATEMENT):
+            # A statement's balances need every page: read in part, it would not add up.
+            raise DocumentTooLarge(
+                f"Scanned document has {prepared.page_count} pages; vision extraction is "
+                f"limited to {len(prepared.images)}."
+            )
+        prepared = prepared.first_pages(len(prepared.images))
 
     # Statements record every model call: why, which page, how long, tokens.
     record = quality.ExtractionRecord(primary="pdf_text")
@@ -225,10 +315,19 @@ def _extract(
         extracted, model_name = bank
     else:
         task = prompts.TASK_PROMPTS[doc_type]
-        response = provider.complete_json(
-            _request(prepared, task, schemas.SCHEMA_FOR_TYPE[doc_type])
+        schema = schemas.SCHEMA_FOR_TYPE[doc_type]
+        response, prepared = ask_fitting(
+            prepared, lambda given: provider.complete_json(_request(given, task, schema))
         )
         extracted, model_name = dict(response.data), response.model_name
+        unread = prepared.pages_not_read
+        if unread is not None:
+            # Highlighted on the review screen: these pages are not in the result.
+            extracted["pages_not_read"] = {
+                "first": unread[0],
+                "last": unread[1],
+                "read": len(prepared.images),
+            }
         if doc_type in (DocType.RECEIPT, DocType.INVOICE):
             # A subtotal the document does not print (the model copied the total) is set
             # aside before anything is stored or checked.
