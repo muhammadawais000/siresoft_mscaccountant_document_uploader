@@ -37,6 +37,8 @@ for _key in (
     "OCR_DPI",
     "PORTAL_EXPORT_URL",
     "PORTAL_EXPORT_TOKEN",
+    "PORTAL_API_URL",
+    "PORTAL_API_KEY",
     "OCR_ENGINE",
     "PADDLE_OCR_LANG",
     "PADDLE_OCR_CPU_THREADS",

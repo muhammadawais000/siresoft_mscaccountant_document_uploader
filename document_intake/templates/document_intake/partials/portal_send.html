@@ -1,0 +1,14 @@
+{# "Send to portal": the Excel of this document's file, sent to the MSC portal. Asks again every few seconds while it is on its way. #}
+{% if hidden %}<span id="portal-send"></span>{% else %}
+<span id="portal-send" class="portal-send"
+      {% if active %}hx-get="{% url 'document_intake:portal-send-status' document.pk %}" hx-trigger="every 5s" hx-swap="outerHTML"{% endif %}>
+  <button class="btn btn--primary" type="button"
+          hx-post="{% url 'document_intake:portal-send' document.pk %}"
+          hx-target="#portal-send" hx-swap="outerHTML"
+          hx-confirm="Send the Excel to the portal?{% if split %} It holds every invoice of this file.{% endif %}{% if pending_review %} It is not approved yet.{% endif %}">Send to portal</button>
+  {% if send %}
+  <span class="badge badge--{{ tone }}"{% if send.error %} title="{{ send.error }}"{% endif %}>{{ send.get_state_display }}</span>
+  {% if send.state == "failed" or send.state == "retrying" %}<span class="field__hint">{{ send.error }}</span>{% endif %}
+  {% endif %}
+</span>
+{% endif %}

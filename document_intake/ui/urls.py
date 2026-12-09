@@ -2,7 +2,7 @@
 
 from django.urls import path
 
-from . import views
+from . import portal_views, views
 
 app_name = "document_intake"
 
@@ -27,6 +27,18 @@ urlpatterns = [
     path(doc + "export.json", views.export_json, name="export-json"),
     path(doc + "send-to-portal/", views.send_to_portal, name="send-to-portal"),
     path(doc + "activity/", views.activity_list, name="activity"),
+    # The MSC portal: the page Scan lands on while the file is fetched, and the Excel sent back
+    path("portal/<uuid:pk>/", portal_views.portal_document, name="portal-document"),
+    path(
+        "portal/<uuid:pk>/status/",
+        portal_views.portal_document_status,
+        name="portal-document-status",
+    ),
+    path(
+        "portal/<uuid:pk>/retry/", portal_views.portal_document_retry, name="portal-document-retry"
+    ),
+    path(doc + "portal-send/", portal_views.portal_send, name="portal-send"),
+    path(doc + "portal-send/status/", portal_views.portal_send_status, name="portal-send-status"),
     # Edits: answer with the re-rendered review panels
     path(doc + "fields/<uuid:field_id>/", views.edit_field, name="edit-field"),
     path(doc + "lines/add/", views.add_line, name="add-line"),

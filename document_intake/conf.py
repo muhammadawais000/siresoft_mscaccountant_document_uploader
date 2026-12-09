@@ -287,6 +287,20 @@ DEFAULTS: dict[str, Any] = {
     "PORTAL_EXPORT_URL": "",
     "PORTAL_EXPORT_TOKEN": "",
     "PORTAL_EXPORT_TIMEOUT_SECONDS": 30,
+    # The MSC portal's scan API (docs/INTEGRATION.md, section 11). Staff click Scan in the
+    # portal; /scan?code=... opens the document here; "Send to portal" sends the Excel back.
+    # PORTAL_API_URL is the base, e.g. https://portal.example/scan-api/v1/. Empty: off.
+    # PORTAL_API_KEY goes in "Authorization: Bearer <key>"; it is never logged or shown.
+    "PORTAL_API_URL": "",
+    "PORTAL_API_KEY": "",
+    "PORTAL_API_TIMEOUT_SECONDS": 30,
+    # Waits between tries of a document download that failed (no answer, 429, 5xx, or a
+    # file whose size or SHA-256 does not match); then the download is shown as failed.
+    "PORTAL_DOWNLOAD_RETRY_SECONDS": (10, 30, 60, 120, 300),
+    # Waits between tries of an Excel the portal did not take (no answer, 429, 5xx); after
+    # the last one, PORTAL_SEND_RETRY_EVERY_SECONDS until it is taken.
+    "PORTAL_SEND_RETRY_SECONDS": (60, 300, 900),
+    "PORTAL_SEND_RETRY_EVERY_SECONDS": 3600,
 }
 
 

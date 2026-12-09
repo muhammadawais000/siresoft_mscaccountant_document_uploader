@@ -537,6 +537,54 @@ def workbook_sheets(document: Document, result: ExtractionResult) -> list[tuple[
     ]
 
 
+def merged_sheets(
+    parts: list[tuple[str, list[tuple[str, list[Any]]]]],
+) -> list[tuple[str, list[Any]]]:
+    """The sheets of several documents (the invoices of one split file) as one workbook.
+
+    ``parts`` is (label, sheets) per document, label as "pages 1-2". Sheets of the same
+    name become one, with a first column "Invoice" holding the label; their columns are
+    every column any part has, in the order first seen.
+    """
+    names: list[str] = []
+    headers: dict[str, list[str]] = {}
+    for _, sheets in parts:
+        for name, rows in sheets:
+            if name not in headers:
+                names.append(name)
+                headers[name] = []
+            for column in rows[0] if rows else []:
+                if column not in headers[name]:
+                    headers[name].append(column)
+    merged: list[tuple[str, list[Any]]] = []
+    for name in names:
+        columns = headers[name]
+        rows_out: list[list[Any]] = [["Invoice", *columns]]
+        for label, sheets in parts:
+            for sheet_name, rows in sheets:
+                if sheet_name != name or not rows:
+                    continue
+                position = {column: i for i, column in enumerate(rows[0])}
+                for row in rows[1:]:
+                    rows_out.append(
+                        [
+                            label,
+                            *(
+                                row[position[c]]
+                                if c in position and position[c] < len(row)
+                                else None
+                                for c in columns
+                            ),
+                        ]
+                    )
+        merged.append((name, rows_out))
+    return merged
+
+
+def _at(row: list[Any], index: int | None) -> Any:
+    return row[index] if index is not None and index < len(row) else None
+
+
 def _stem(document: Document, result: ExtractionResult) -> str:
     return f"{document.original_filename.rsplit('.', 1)[0] or 'document'}-v{result.version}"
 

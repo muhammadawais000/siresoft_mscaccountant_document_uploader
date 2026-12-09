@@ -242,6 +242,13 @@ for _key, _var in (
 ):
     if env.str(_var, default=""):
         DOCUMENT_INTAKE[_key] = env.str(_var)
+# The MSC portal's scan API: /scan?code=... and "Send to portal" (Excel).
+for _key, _var in (
+    ("PORTAL_API_URL", "INTAKE_PORTAL_API_URL"),
+    ("PORTAL_API_KEY", "INTAKE_PORTAL_API_KEY"),
+):
+    if env.str(_var, default=""):
+        DOCUMENT_INTAKE[_key] = env.str(_var)
 # "Ask about documents": its own model (it needs tool calling). Empty: OLLAMA_TEXT_MODEL.
 if env.str("OLLAMA_CHAT_MODEL", default=""):
     DOCUMENT_INTAKE["CHAT_MODEL"] = env.str("OLLAMA_CHAT_MODEL")

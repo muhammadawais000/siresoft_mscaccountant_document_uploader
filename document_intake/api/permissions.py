@@ -33,7 +33,14 @@ class IsStaffReviewer(BasePermission):
     message = "Only the firm's staff can review documents."
 
     def has_permission(self, request: Request, view: APIView) -> bool:
-        return bool(request.user and request.user.is_authenticated and request.user.is_staff)
+        user = request.user
+        if not (user and user.is_authenticated):
+            return False
+        # MSC portal staff (signed in by Scan) review too, but only the documents they
+        # opened: the document scope still limits them.
+        from document_intake.services.portal import is_portal_staff
+
+        return bool(user.is_staff or is_portal_staff(user))
 
 
 def configured_permission_classes() -> list[type[BasePermission]]:

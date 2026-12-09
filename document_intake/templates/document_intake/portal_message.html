@@ -1,0 +1,24 @@
+{% load static %}<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>Scan · Document intake</title>
+  <link rel="stylesheet" href="{% static 'document_intake/css/tokens.css' %}">
+  <link rel="stylesheet" href="{% static 'document_intake/css/base.css' %}">
+  <link rel="stylesheet" href="{% static 'document_intake/css/components.css' %}">
+</head>
+<body>
+  {# Shown by /scan?code=... when the document cannot be opened. #}
+  <main class="auth">
+    <div class="auth__panel">
+      <div class="auth__brand">
+        <span class="auth__mark" aria-hidden="true">MSC</span>
+        <h1>Scan</h1>
+      </div>
+      <div class="notice notice--err" role="alert">{{ text }}</div>
+    </div>
+  </main>
+</body>
+</html>

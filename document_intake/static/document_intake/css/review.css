@@ -426,3 +426,10 @@ a.menu__item { color: inherit; text-decoration: none; }
 .journal__note {
   padding: 0 var(--sp-4) var(--sp-3);
 }
+
+/* "Send to portal": the button and how the last Excel is doing. */
+.portal-send {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+}

@@ -66,6 +66,18 @@ class PortalExportFailed(IntakeError):
     code = "portal_export_failed"
 
 
+class PortalLinkInvalid(IntakeError):
+    """The portal does not know the Scan code (used, expired or wrong)."""
+
+    code = "portal_link_invalid"
+
+
+class PortalUnavailable(IntakeError):
+    """The portal could not be reached, or answered with an error, for a Scan code."""
+
+    code = "portal_unavailable"
+
+
 class ApprovalBlocked(IntakeError):
     """Approval refused: unresolved errors and the reviewer did not acknowledge them."""
 

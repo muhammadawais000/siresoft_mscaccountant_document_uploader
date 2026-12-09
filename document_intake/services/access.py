@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from django.db.models import QuerySet
+from django.db.models import Q, QuerySet
 from django.utils.module_loading import import_string
 
 from document_intake.conf import intake_settings
@@ -19,10 +19,16 @@ from document_intake.models import Document
 
 
 def default_document_scope(user: Any, queryset: QuerySet[Document]) -> QuerySet[Document]:
-    """Staff see every document; other users only the ones they uploaded."""
+    """Staff see every document; other users the ones they uploaded, and the ones they
+    opened from the MSC portal (Scan), with the invoices split from them."""
     if user.is_staff:
         return queryset
-    return queryset.filter(uploaded_by=user)
+    from document_intake.models import PortalDocument
+
+    opened = PortalDocument.objects.filter(opened_by=user, document__isnull=False).values(
+        "document"
+    )
+    return queryset.filter(Q(uploaded_by=user) | Q(pk__in=opened) | Q(split_from__in=opened))
 
 
 def visible_documents(user: Any) -> QuerySet[Document]:

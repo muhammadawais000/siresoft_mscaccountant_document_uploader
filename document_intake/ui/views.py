@@ -612,6 +612,7 @@ def document_review(request: HttpRequest, pk: Any) -> HttpResponse:
             and context.get("result") is not None
             and document.status not in IN_PROGRESS,
             portal_enabled=export.portal_enabled(),
+            portal_send=_portal_send_context(request, document),
             can_delete=lifecycle.can_delete(document.status),
             split_parts=list(
                 Document.objects.filter(split_from=document).order_by("source_first_page")
@@ -619,6 +620,12 @@ def document_review(request: HttpRequest, pk: Any) -> HttpResponse:
         )
     )
     return render(request, "document_intake/document_review.html", context)
+
+
+def _portal_send_context(request: HttpRequest, document: Document) -> dict[str, Any] | None:
+    from .portal_views import send_context
+
+    return send_context(request, document)
 
 
 @intake_view

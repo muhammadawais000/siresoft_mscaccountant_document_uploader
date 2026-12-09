@@ -43,6 +43,7 @@
           hx-confirm="Delete “{{ document.original_filename }}”? It disappears from the list; the audit trail keeps a record."
           data-confirm-action="Delete">Delete</button>
   {% endif %}
+  {% if portal_send %}{% include "document_intake/partials/portal_send.html" with document=document send=portal_send.send tone=portal_send.tone active=portal_send.active pending_review=portal_send.pending_review split=portal_send.split %}{% endif %}
   {% if can_download %}
   <a class="btn" href="{% url 'document_intake:export-xlsx' document.pk %}" download>Download Excel</a>
   <details class="menu">

@@ -1,0 +1,24 @@
+{% extends "document_intake/base.html" %}
+{% block title %}Getting the document{% endblock %}
+{% block page_title %}<a class="topbar__crumb" href="{% url 'document_intake:document-list' %}">Documents</a> <span class="topbar__crumb" aria-hidden="true">/</span> <span>{{ link.category }}</span>{% endblock %}
+
+{% block content %}
+{# Opened by the portal's Scan button. The file is fetched in the background; this page asks every few seconds and opens the document when it is here. #}
+<section class="panel">
+  <div class="panel__body stack">
+    {% if failed %}
+    <div class="notice notice--err" role="alert">{{ link.error|default:"The document could not be fetched from the portal." }}</div>
+    <div>
+      <button class="btn btn--primary" type="button"
+              hx-post="{% url 'document_intake:portal-document-retry' link.pk %}">Try again</button>
+    </div>
+    {% else %}
+    <div hx-get="{% url 'document_intake:portal-document-status' link.pk %}"
+         hx-trigger="every {{ poll_seconds }}s">
+      <div class="notice notice--info" role="status">Getting the document from the portal… it opens here by itself.</div>
+      {% if link.error %}<p class="field__hint">{{ link.error }}</p>{% endif %}
+    </div>
+    {% endif %}
+  </div>
+</section>
+{% endblock %}

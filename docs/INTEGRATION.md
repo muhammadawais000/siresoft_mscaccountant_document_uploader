@@ -162,6 +162,70 @@ permission classes) see and use them.
 - An approved document becomes **Exported** when its JSON is downloaded or sent, as with
   the CSV; a pending one keeps its status.
 
+## 11. The MSC portal's Scan button (scan API)
+
+Staff click **Scan** in the MSC portal; this system opens in a new tab with that document.
+They check it and click **Send to portal**; the Excel goes back to the portal. Settings:
+
+```
+INTAKE_PORTAL_API_URL=https://mscportal.siresoft.xyz/scan-api/v1/
+INTAKE_PORTAL_API_KEY=<the key the portal sent privately>
+```
+
+Every call to the portal carries `Authorization: Bearer <key>`. The key, the Scan code
+and the portal's answers are never logged, shown in a page, or put in a link. The server's
+access log (`gunicorn.conf.py`) leaves out query strings, so `?code=` is not logged.
+
+**1. `/scan?code=...`** (no login needed). The server POSTs `{"code": "..."}` to
+`open` and gets `document_id`, `category`, `file_type`, `size`, `sha256` and
+`staff {id, name}`. Then it redirects to `/intake/portal/<id>/`, a page of its own, so a
+refresh does not spend the code again. A 404 from the portal shows "This link is no longer
+valid. Go back to the portal and click Scan again." A category other than the four, a file
+type other than PDF/JPG/PNG, or a file over 25 MB is refused before anything is stored.
+
+| Portal category | Read as |
+|---|---|
+| Bank Statements | bank statement |
+| Credit Card Statements | credit card statement |
+| Supplier Invoices/Bills | invoice / bill |
+| Receipts | receipt |
+
+**2. Signing in.** The staff member is known by `staff.id` only; a user is made the first
+time (no password, not "staff" here). Whoever was signed in on that browser is replaced.
+Portal staff see only the documents they opened from the portal (and the invoices split
+from them) and may review those; normal staff users still see everything.
+
+**3. The download** runs in the background: `GET documents/<document_id>/file`. Size and
+SHA-256 must match the `open` answer; otherwise, and on no answer, 429 or 5xx, it is tried
+again (`PORTAL_DOWNLOAD_RETRY_SECONDS`: 10 s, 30 s, 1, 2 and 5 minutes), then the page
+shows the error with **Try again**. 401 and 404 stop at once. The file is then uploaded
+like any other (same checks, duplicate detection, extraction), with `request_reference`
+set to the portal's `document_id`. The same `document_id` opens the same work again; if
+that document was deleted here, it is fetched again.
+
+**4. Send to portal** (review page; portal staff only, at any status once there is data).
+The Excel is kept in an outbox (table `PortalSend`) and POSTed to
+`documents/<document_id>/excel` with `Content-Type` .xlsx, `Idempotency-Key` and
+`X-Staff-Id` (the staff member who clicked). For a file split into several invoices, the
+Excel holds every invoice, with an "Invoice" column naming its pages.
+
+- The key is a SHA-256 of the portal's document id and the Excel's data, so every retry of
+  one Excel has the same key and corrected data gets a new one. A new Excel replaces an
+  older one still waiting, so the portal never receives old data after new. Being marked
+  exported does not change the key; approving does (the review status is in the Excel).
+- 200 and 201 (any 2xx): sent. An approved document becomes **Exported**; the send is
+  audited (`export`, format `portal-excel`).
+- No answer, 429 or 5xx: tried again after 1, 5 and 15 minutes, then every hour until it is
+  taken (`PORTAL_SEND_RETRY_SECONDS`, `PORTAL_SEND_RETRY_EVERY_SECONDS`). The Excel is in
+  the database, so a restart loses nothing: a starting worker queues every Excel still
+  waiting.
+- 401: stops; the page asks staff to tell the administrator. Other 4xx: stops and shows
+  the portal's `error` / `message` / `detail` text.
+- The page shows the state next to the button: Sending, Sent, Trying again or Failed.
+
+The older **Send to portal (JSON)** of section 10 is separate and stays off unless
+`INTAKE_PORTAL_EXPORT_URL` is set.
+
 ## Credit card statements in the result response
 
 For `credit_card_statement` results the API adds these keys; every older key keeps its
