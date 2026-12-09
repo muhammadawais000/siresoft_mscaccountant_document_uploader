@@ -474,7 +474,7 @@ _ITEM_LINE_COLUMNS = [
 
 
 def workbook_sheets(document: Document, result: ExtractionResult) -> list[tuple[str, list[Any]]]:
-    """The Excel sheets: Summary, the lines (Transactions or Line items), Journal, Issues."""
+    """The Excel sheets: the lines (Transactions or Line items), Summary, Journal, Issues."""
     statement = family(document.effective_doc_type) == "statement"
     summary: list[list[Any]] = [
         ["Field", "Value"],
@@ -527,9 +527,11 @@ def workbook_sheets(document: Document, result: ExtractionResult) -> list[tuple[
                 "yes" if issue.resolved else "",
             ]
         )
+    # The lines come first: a spreadsheet opens on its first sheet, and the lines are
+    # what the reader opens the file for.
     return [
-        ("Summary", summary),
         ("Transactions" if statement else "Line items", line_rows),
+        ("Summary", summary),
         ("Journal", journal_rows),
         ("Issues", issue_rows),
     ]

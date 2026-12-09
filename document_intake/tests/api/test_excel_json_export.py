@@ -59,7 +59,7 @@ def test_excel_of_a_bank_statement_before_approval(staff_client, user) -> None:
     assert response["Content-Type"] == xlsx_type()
     assert response["Content-Disposition"].startswith("attachment")
     found = sheets(response.content)
-    assert list(found) == ["Summary", "Transactions", "Journal", "Issues"]
+    assert list(found) == ["Transactions", "Summary", "Journal", "Issues"]
     assert ["Review status", "pending"] in found["Summary"]
     header, *rows = found["Transactions"]
     assert header[:3] == ["Line", "Date", "Description"] or "Description" in header
@@ -74,7 +74,7 @@ def test_excel_of_a_bank_statement_before_approval(staff_client, user) -> None:
 def test_excel_of_an_invoice_has_its_line_items(staff_client, user) -> None:
     doc = extracted(user, data=RECEIPT, doc_type=DocType.RECEIPT)
     found = sheets(staff_client.get(url("export-xlsx", doc)).content)
-    assert "Line items" in found
+    assert next(iter(found)) == "Line items"  # the file opens on the lines
     assert ["Vendor", "Hardware Store"] in found["Summary"] or any(
         "Hardware Store" in row for row in found["Summary"]
     )
