@@ -60,6 +60,12 @@ class DocumentTooLarge(IntakeError):
     code = "document_too_large"
 
 
+class PortalExportFailed(IntakeError):
+    """The portal did not take the exported document (not reachable, or refused it)."""
+
+    code = "portal_export_failed"
+
+
 class ApprovalBlocked(IntakeError):
     """Approval refused: unresolved errors and the reviewer did not acknowledge them."""
 

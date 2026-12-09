@@ -81,11 +81,15 @@ REVIEW_ACTIONS = frozenset(
         "resume_review",
         "mark_duplicate",
         "export_csv",
+        "export_xlsx",
+        "export_json",
+        "send_to_portal",
         "decide_same_value",
     }
 )
 
 UUID_PATTERN = r"[0-9a-fA-F-]{36}"
+XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
 
 class HealthView(APIView):
@@ -501,3 +505,50 @@ class DocumentViewSet(
         response["Content-Disposition"] = content_disposition_header(True, filename) or ""
         response["Cache-Control"] = "private, no-store"
         return response
+
+    @extend_schema(
+        responses={
+            (200, XLSX): OpenApiTypes.BINARY,
+            409: OpenApiResponse(description="No extracted data yet."),
+        },
+    )
+    @action(detail=True, methods=["get"], url_path=r"export\.xlsx", url_name="export-xlsx")
+    def export_xlsx(self, request: Request, pk: str | None = None) -> HttpResponse:
+        """The document's data as an Excel file (Summary, lines, Journal, Issues), at any
+        status once it has data. Changes no status."""
+        filename, content = export.export_xlsx(self.get_object(), request.user)
+        response = HttpResponse(content, content_type=XLSX)
+        response["Content-Disposition"] = content_disposition_header(True, filename) or ""
+        response["Cache-Control"] = "private, no-store"
+        return response
+
+    @extend_schema(
+        responses={
+            (200, "application/json"): OpenApiTypes.OBJECT,
+            409: OpenApiResponse(description="No extracted data yet."),
+        },
+    )
+    @action(detail=True, methods=["get"], url_path=r"export\.json", url_name="export-json")
+    def export_json(self, request: Request, pk: str | None = None) -> HttpResponse:
+        """The document's data as JSON (schema "msc-intake-export/1"), at any status once it
+        has data; ``document.review_status`` says whether it is approved. An approved
+        document becomes ``exported``."""
+        filename, content = export.export_json(self.get_object(), request.user)
+        response = HttpResponse(content, content_type="application/json; charset=utf-8")
+        response["Content-Disposition"] = content_disposition_header(True, filename) or ""
+        response["Cache-Control"] = "private, no-store"
+        return response
+
+    @extend_schema(
+        request=None,
+        responses={
+            200: OpenApiResponse(description='{"sent": true, "http_status": 201}'),
+            409: OpenApiResponse(description="Not set up, or no extracted data yet."),
+            502: OpenApiResponse(description="The portal could not be reached or refused it."),
+        },
+    )
+    @action(detail=True, methods=["post"], url_path="send-to-portal", url_name="send-to-portal")
+    def send_to_portal(self, request: Request, pk: str | None = None) -> Response:
+        """POST the document's JSON (as ``export.json``) to INTAKE_PORTAL_EXPORT_URL."""
+        code = export.send_to_portal(self.get_object(), request.user)
+        return Response({"sent": True, "http_status": code})

@@ -607,6 +607,11 @@ def document_review(request: HttpRequest, pk: Any) -> HttpResponse:
             can_reprocess=can_review
             and (document.status in CAN_REJECT or document.status == DocumentStatus.SPLIT),
             can_export=can_review and document.status in export.EXPORTABLE,
+            # Excel / JSON / portal: at any status once there is data to show.
+            can_download=can_review
+            and context.get("result") is not None
+            and document.status not in IN_PROGRESS,
+            portal_enabled=export.portal_enabled(),
             can_delete=lifecycle.can_delete(document.status),
             split_parts=list(
                 Document.objects.filter(split_from=document).order_by("source_first_page")
@@ -923,6 +928,51 @@ def export_csv(request: HttpRequest, pk: Any) -> HttpResponse:
     response["Content-Disposition"] = content_disposition_header(True, filename) or "attachment"
     response["Cache-Control"] = "private, no-store"
     return response
+
+
+def _download(filename: str, content: str | bytes, kind: str) -> HttpResponse:
+    response = HttpResponse(content, content_type=kind)
+    response["Content-Disposition"] = content_disposition_header(True, filename) or "attachment"
+    response["Cache-Control"] = "private, no-store"
+    return response
+
+
+@intake_view
+@require_GET
+def export_xlsx(request: HttpRequest, pk: Any) -> HttpResponse:
+    """The document's data as an Excel file, at any status once it has data."""
+    document = get_document(request, pk, review_action=True)
+    try:
+        filename, content = export.export_xlsx(document, request.user)
+    except IntakeError as exc:
+        return HttpResponse(str(exc), status=409, content_type="text/plain")
+    return _download(
+        filename, content, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    )
+
+
+@intake_view
+@require_GET
+def export_json(request: HttpRequest, pk: Any) -> HttpResponse:
+    """The document's data as JSON: the same JSON "Send to portal" sends."""
+    document = get_document(request, pk, review_action=True)
+    try:
+        filename, text = export.export_json(document, request.user)
+    except IntakeError as exc:
+        return HttpResponse(str(exc), status=409, content_type="text/plain")
+    return _download(filename, text, "application/json; charset=utf-8")
+
+
+@intake_view
+@require_POST
+def send_to_portal(request: HttpRequest, pk: Any) -> HttpResponse:
+    """POST the document's JSON to the portal; say how it went in the message area."""
+    document = get_document(request, pk, review_action=True)
+    try:
+        code = export.send_to_portal(document, request.user)
+    except IntakeError as exc:
+        return show_message(request, str(exc))
+    return show_message(request, f"Sent to the portal (HTTP {code}).", "ok")
 
 
 @intake_view

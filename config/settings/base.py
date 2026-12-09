@@ -235,6 +235,13 @@ for _key, _var in (
 ):
     if env.str(_var, default=""):
         DOCUMENT_INTAKE[_key] = env.bool(_var)
+# "Send to portal": where the review page POSTs a document's data as JSON, and its token.
+for _key, _var in (
+    ("PORTAL_EXPORT_URL", "INTAKE_PORTAL_EXPORT_URL"),
+    ("PORTAL_EXPORT_TOKEN", "INTAKE_PORTAL_EXPORT_TOKEN"),
+):
+    if env.str(_var, default=""):
+        DOCUMENT_INTAKE[_key] = env.str(_var)
 # "Ask about documents": its own model (it needs tool calling). Empty: OLLAMA_TEXT_MODEL.
 if env.str("OLLAMA_CHAT_MODEL", default=""):
     DOCUMENT_INTAKE["CHAT_MODEL"] = env.str("OLLAMA_CHAT_MODEL")

@@ -282,6 +282,11 @@ DEFAULTS: dict[str, Any] = {
     # A PDF with several invoices or receipts (one after another, each with its own total)
     # is split into one document per invoice before extraction (extraction/page_split.py).
     "SPLIT_MULTI_DOCUMENT_PDFS": True,
+    # "Send to portal" on the review page: the document's data as JSON, POSTed to this
+    # address with "Authorization: Bearer <token>". Empty: the button is not shown.
+    "PORTAL_EXPORT_URL": "",
+    "PORTAL_EXPORT_TOKEN": "",
+    "PORTAL_EXPORT_TIMEOUT_SECONDS": 30,
 }
 
 

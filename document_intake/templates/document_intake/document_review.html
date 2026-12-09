@@ -43,6 +43,20 @@
           hx-confirm="Delete “{{ document.original_filename }}”? It disappears from the list; the audit trail keeps a record."
           data-confirm-action="Delete">Delete</button>
   {% endif %}
+  {% if can_download %}
+  <a class="btn" href="{% url 'document_intake:export-xlsx' document.pk %}" download>Download Excel</a>
+  <details class="menu">
+    <summary class="btn">Export</summary>
+    <div class="menu__list">
+      {% if portal_enabled %}
+      <button class="menu__item" type="button"
+              hx-post="{% url 'document_intake:send-to-portal' document.pk %}"
+              hx-confirm="Send this document's data to the portal as JSON?{% if document.status != 'approved' and document.status != 'exported' %} It is not approved yet: it is sent marked &quot;pending&quot;.{% endif %}">Send to portal (JSON)</button>
+      {% endif %}
+      <a class="menu__item" href="{% url 'document_intake:export-json' document.pk %}" download>Download JSON</a>
+    </div>
+  </details>
+  {% endif %}
   {% if can_export %}
   <a class="btn" href="{% url 'document_intake:export-csv' document.pk %}" download>Export CSV</a>
   {# Section 10: the common record format and the two bank-feed layouts. #}

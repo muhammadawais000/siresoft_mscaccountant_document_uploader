@@ -23,6 +23,9 @@ urlpatterns = [
     path(doc + "pages/<int:number>.png", views.page_image, name="page-image"),
     path(doc + "file/", views.original_file, name="file"),
     path(doc + "export.csv", views.export_csv, name="export-csv"),
+    path(doc + "export.xlsx", views.export_xlsx, name="export-xlsx"),
+    path(doc + "export.json", views.export_json, name="export-json"),
+    path(doc + "send-to-portal/", views.send_to_portal, name="send-to-portal"),
     path(doc + "activity/", views.activity_list, name="activity"),
     # Edits: answer with the re-rendered review panels
     path(doc + "fields/<uuid:field_id>/", views.edit_field, name="edit-field"),

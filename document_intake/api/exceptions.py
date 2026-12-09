@@ -20,6 +20,7 @@ _STATUS_FOR: dict[type[intake_exc.IntakeError], int] = {
     intake_exc.InvalidTransition: status.HTTP_409_CONFLICT,
     intake_exc.ApprovalBlocked: status.HTTP_409_CONFLICT,
     intake_exc.DocumentTooLarge: status.HTTP_400_BAD_REQUEST,
+    intake_exc.PortalExportFailed: status.HTTP_502_BAD_GATEWAY,
 }
 
 

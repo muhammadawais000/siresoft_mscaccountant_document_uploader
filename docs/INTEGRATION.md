@@ -129,6 +129,38 @@ template in the portal's template directory and keep the `head`, `page_title`, `
 `content` and `scripts` blocks, the `htmx-config` meta tag, the `hx-headers` CSRF attribute
 on `<body>`, the `#messages` element and the `vendor/htmx.min.js` script.
 
+## 10. Excel, JSON and "Send to portal"
+
+The review page has **Download Excel** and an **Export** menu (**Download JSON**, and
+**Send to portal (JSON)** when an address is set). They work at any status once a
+document has data; nothing needs to be approved first. Only reviewers (the review
+permission classes) see and use them.
+
+| | UI | API |
+|---|---|---|
+| Excel | `documents/<id>/export.xlsx` | `GET .../documents/<id>/export.xlsx` |
+| JSON | `documents/<id>/export.json` | `GET .../documents/<id>/export.json` |
+| Send to portal | `POST documents/<id>/send-to-portal/` | `POST .../documents/<id>/send-to-portal/` |
+
+- **Excel** sheets: *Summary* (document and every field), *Transactions* (statements) or
+  *Line items* (receipts and invoices), *Journal* (the common records), *Issues*. Amounts
+  are numbers, dates are dates; no formulas are written. Changes no status.
+- **JSON** (`"schema": "msc-intake-export/1"`): `document` (id, filename, document_type,
+  status, `review_status` "approved" or "pending", company_name, owner_reference,
+  request_reference, split_from, source_pages, page_count, version, extraction_method,
+  model), `fields` (key, label, value, as_printed, status), `lines` (line, page, date,
+  posting_date, description, debit, credit, amount, balance, tax, pre_tax, quantity,
+  unit_price, transaction_number, card_last4, excluded_by_operator, status), `records`
+  (section 10 common records), `issues`. Amounts are strings with two decimals.
+- **Send to portal** POSTs that JSON to `INTAKE_PORTAL_EXPORT_URL` with
+  `Authorization: Bearer <INTAKE_PORTAL_EXPORT_TOKEN>` and
+  `Idempotency-Key: <document id>:<version>` (the same for a resend of the same version).
+  Any 2xx answer counts as received. Otherwise the reviewer sees "The portal did not accept
+  the data (HTTP nnn)" or "could not be reached"; the portal's answer is never shown or
+  logged. The send is audited (`export`, format `portal`).
+- An approved document becomes **Exported** when its JSON is downloaded or sent, as with
+  the CSV; a pending one keeps its status.
+
 ## Credit card statements in the result response
 
 For `credit_card_statement` results the API adds these keys; every older key keeps its

@@ -325,3 +325,290 @@ def _cell(value: Any) -> str:
     if isinstance(value, str):
         return safe_text(value)
     return str(value)
+
+
+# ----------------------------------------------- Excel, JSON and "Send to portal"
+#
+# Unlike the files above, these work at any status once there is extracted data: a
+# reviewer may look at the data in Excel, or hand it to the portal, before approving.
+# Every file and message says whether the data is approved ("review_status"). An approved
+# document becomes "exported" when its JSON is downloaded or sent, as with the CSV; the
+# Excel download changes no status.
+
+EXPORT_SCHEMA = "msc-intake-export/1"
+_LINE_MONEY = ("debit", "credit", "amount", "balance", "tax", "pre_tax")
+
+
+def _latest(document: Document) -> ExtractionResult:
+    result: ExtractionResult | None = document.latest_result()
+    if result is None:
+        raise InvalidTransition("There is no extracted data to export yet.")
+    return result
+
+
+def review_status(document: Document) -> str:
+    return "approved" if document.status in EXPORTABLE else "pending"
+
+
+def _field_values(result: ExtractionResult) -> list[tuple[Any, Any]]:
+    """(field row, its value: Decimal, date or text as typed)."""
+    from .validation import field_input
+
+    found = []
+    for row in sorted(result.fields.all(), key=lambda f: f.position):
+        parsed = field_input(row).parsed
+        found.append((row, parsed if parsed is not None else row.value))
+    return found
+
+
+def _json_value(value: Any) -> Any:
+    if isinstance(value, Decimal):
+        return f"{value:.2f}"
+    if hasattr(value, "isoformat"):
+        return value.isoformat()
+    return value
+
+
+def _lines(result: ExtractionResult) -> list[Any]:
+    return list(result.lines.order_by("line_no"))
+
+
+def payload(document: Document, result: ExtractionResult) -> dict[str, Any]:
+    """Everything the review page shows of ``document``, as JSON for the portal."""
+    from django.utils import timezone
+
+    return {
+        "schema": EXPORT_SCHEMA,
+        "exported_at": timezone.now().isoformat(),
+        "document": {
+            "id": str(document.pk),
+            "filename": document.original_filename,
+            "document_type": DOCUMENT_TYPES.get(
+                document.effective_doc_type, document.effective_doc_type
+            ),
+            "status": document.status,
+            "review_status": review_status(document),
+            "company_name": document.company_name,
+            "owner_reference": str(document.owner_reference or ""),
+            "request_reference": str(document.request_reference or ""),
+            "split_from": str(document.split_from_id or ""),
+            "source_pages": document.source_page_numbers
+            or (
+                list(range(document.source_first_page, document.source_last_page + 1))
+                if document.source_first_page and document.source_last_page
+                else []
+            ),
+            "page_count": document.page_count,
+            "version": result.version,
+            "extraction_method": result.extraction_method,
+            "model": result.model_name,
+        },
+        "fields": [
+            {
+                "key": row.key,
+                "label": row.label,
+                "value": _json_value(value),
+                "as_printed": row.value,
+                "status": row.status,
+            }
+            for row, value in _field_values(result)
+        ],
+        "lines": [
+            {
+                "line": line.line_no,
+                "page": line.page,
+                "date": _json_value(line.date) or "",
+                "posting_date": _json_value(line.posting_date) or "",
+                "description": line.description,
+                **{key: _money(getattr(line, key)) for key in _LINE_MONEY},
+                "quantity": "" if line.quantity is None else str(line.quantity.normalize()),
+                "unit_price": _money(line.unit_price),
+                "transaction_number": line.transaction_number,
+                "card_last4": line.card_last4,
+                "excluded_by_operator": line.excluded_by_operator,
+                "status": line.status,
+            }
+            for line in _lines(result)
+        ],
+        "records": records(document, result),
+        "issues": [
+            {
+                "severity": issue.severity,
+                "rule": issue.rule_code,
+                "field": issue.field_key,
+                "line": issue.line_no,
+                "message": issue.message,
+                "resolved": issue.resolved,
+            }
+            for issue in result.issues.order_by("created_at")
+        ],
+    }
+
+
+# Line columns for the Excel file, by family: (header, attribute). Columns with no value
+# in any line are left out.
+_STATEMENT_LINE_COLUMNS = [
+    ("Line", "line_no"),
+    ("Page", "page"),
+    ("Date", "date"),
+    ("Posting date", "posting_date"),
+    ("Description", "description"),
+    ("Debit", "debit"),
+    ("Credit", "credit"),
+    ("Amount", "amount"),
+    ("Balance", "balance"),
+    ("Transaction no.", "transaction_number"),
+    ("Card", "card_last4"),
+]
+_ITEM_LINE_COLUMNS = [
+    ("Line", "line_no"),
+    ("Page", "page"),
+    ("Date", "date"),
+    ("Description", "description"),
+    ("Quantity", "quantity"),
+    ("Unit price", "unit_price"),
+    ("Pre-tax", "pre_tax"),
+    ("Tax", "tax"),
+    ("Amount", "amount"),
+]
+
+
+def workbook_sheets(document: Document, result: ExtractionResult) -> list[tuple[str, list[Any]]]:
+    """The Excel sheets: Summary, the lines (Transactions or Line items), Journal, Issues."""
+    statement = family(document.effective_doc_type) == "statement"
+    summary: list[list[Any]] = [
+        ["Field", "Value"],
+        ["Document", document.original_filename],
+        ["Type", dict(DocType.choices).get(document.effective_doc_type, "")],
+        ["Status", document.get_status_display()],
+        ["Review status", review_status(document)],
+        ["Company", document.company_name],
+        ["Extraction version", result.version],
+    ]
+    if document.split_from_id:
+        summary.append(["Pages of the uploaded file", document.source_pages])
+    summary += [[row.label, value] for row, value in _field_values(result)]
+
+    lines = _lines(result)
+    columns = _STATEMENT_LINE_COLUMNS if statement else _ITEM_LINE_COLUMNS
+    kept = [
+        (header, attr)
+        for header, attr in columns
+        if attr in ("line_no", "description")
+        or any(getattr(line, attr) not in (None, "") for line in lines)
+    ]
+    excluded = any(line.excluded_by_operator for line in lines)
+    line_rows: list[list[Any]] = [
+        [header for header, _ in kept] + (["Excluded by operator"] if excluded else [])
+    ]
+    for line in lines:
+        row = [getattr(line, attr) for _, attr in kept]
+        line_rows.append(row + (["yes" if line.excluded_by_operator else ""] if excluded else []))
+
+    journal_rows: list[list[Any]] = [list(RECORD_COLUMNS)]
+    for item in records(document, result):
+        journal_rows.append(
+            [
+                Decimal(item[key])
+                if key in ("debit", "credit", "tax_amount") and item[key]
+                else item[key]
+                for key in RECORD_COLUMNS
+            ]
+        )
+
+    issue_rows: list[list[Any]] = [["Severity", "Field", "Line", "Message", "Resolved"]]
+    for issue in result.issues.order_by("created_at"):
+        issue_rows.append(
+            [
+                issue.severity,
+                issue.field_key,
+                issue.line_no,
+                issue.message,
+                "yes" if issue.resolved else "",
+            ]
+        )
+    return [
+        ("Summary", summary),
+        ("Transactions" if statement else "Line items", line_rows),
+        ("Journal", journal_rows),
+        ("Issues", issue_rows),
+    ]
+
+
+def _stem(document: Document, result: ExtractionResult) -> str:
+    return f"{document.original_filename.rsplit('.', 1)[0] or 'document'}-v{result.version}"
+
+
+def _exported(
+    document: Document, actor: Any, result: ExtractionResult, fmt: str, *, mark: bool, **extra: Any
+) -> None:
+    with transaction.atomic():
+        if mark and document.status == DocumentStatus.APPROVED:
+            lifecycle.mark_exported(document, actor)
+        audit.record(
+            AuditAction.EXPORT,
+            document,
+            actor,
+            format=fmt,
+            version=result.version,
+            review_status=review_status(document),
+            **extra,
+        )
+
+
+def export_xlsx(document: Document, actor: Any) -> tuple[str, bytes]:
+    """(filename, .xlsx bytes) of the document's data, at any status with data."""
+    from . import xlsx
+
+    result = _latest(document)
+    content = xlsx.workbook(workbook_sheets(document, result))
+    _exported(document, actor, result, "xlsx", mark=False)
+    return f"{_stem(document, result)}.xlsx", content
+
+
+def export_json(document: Document, actor: Any) -> tuple[str, str]:
+    """(filename, JSON text) of the document's data, the same JSON the portal receives."""
+    result = _latest(document)
+    text = json.dumps(payload(document, result), indent=2, ensure_ascii=False)
+    _exported(document, actor, result, "json", mark=True)
+    return f"{_stem(document, result)}-data.json", text
+
+
+def portal_enabled() -> bool:
+    return bool(str(intake_settings.PORTAL_EXPORT_URL or "").strip())
+
+
+def send_to_portal(document: Document, actor: Any) -> int:
+    """POST the document's JSON to PORTAL_EXPORT_URL; the portal's HTTP status.
+
+    Raises PortalExportFailed when the portal cannot be reached or answers with an error;
+    the message names the status only, never what the portal sent back. The same document
+    and version always carry the same Idempotency-Key, so a portal can ignore a resend.
+    """
+    import httpx
+
+    from document_intake.exceptions import PortalExportFailed
+
+    url = str(intake_settings.PORTAL_EXPORT_URL or "").strip()
+    if not url:
+        raise InvalidTransition("Sending to the portal is not set up (INTAKE_PORTAL_EXPORT_URL).")
+    result = _latest(document)
+    headers = {"Idempotency-Key": f"{document.pk}:{result.version}"}
+    token = str(intake_settings.PORTAL_EXPORT_TOKEN or "").strip()
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    try:
+        response = httpx.post(
+            url,
+            json=payload(document, result),
+            headers=headers,
+            timeout=float(intake_settings.PORTAL_EXPORT_TIMEOUT_SECONDS),
+        )
+    except httpx.HTTPError as exc:
+        raise PortalExportFailed("The portal could not be reached; nothing was sent.") from exc
+    if response.status_code >= 300:
+        raise PortalExportFailed(
+            f"The portal did not accept the data (HTTP {response.status_code})."
+        )
+    _exported(document, actor, result, "portal", mark=True, http_status=response.status_code)
+    return response.status_code

@@ -35,6 +35,8 @@ for _key in (
     "CHAT_MODEL",
     "OCR_PARALLEL_PAGES",
     "OCR_DPI",
+    "PORTAL_EXPORT_URL",
+    "PORTAL_EXPORT_TOKEN",
     "OCR_ENGINE",
     "PADDLE_OCR_LANG",
     "PADDLE_OCR_CPU_THREADS",
