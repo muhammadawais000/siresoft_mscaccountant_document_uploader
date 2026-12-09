@@ -73,6 +73,9 @@ def split_document(
                     size_bytes=len(content),
                     sha256=hashlib.sha256(content).hexdigest(),
                     doc_type=document.doc_type,
+                    # The type was checked on the whole file: the parts keep its answer.
+                    detected_doc_type=detected if document.verify_doc_type else "",
+                    verify_doc_type=False,
                     split_from=document,
                     source_first_page=pages[0],
                     source_last_page=pages[-1],

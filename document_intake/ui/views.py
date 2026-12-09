@@ -319,6 +319,22 @@ def delete_document(request: HttpRequest, pk: Any) -> HttpResponse:
     return show_and_refresh_list(request, f"Deleted “{document.original_filename}”.", "ok")
 
 
+@intake_view
+@require_POST
+def purge_document(request: HttpRequest, pk: Any) -> HttpResponse:
+    """Delete one document permanently (reviewers only), then go back to the list."""
+    from document_intake.services import purge
+
+    document = get_document(request, pk, review_action=True)
+    try:
+        purge.purge_document(document, request.user)
+    except IntakeError as exc:
+        return show_message(request, str(exc))
+    response = HttpResponse(status=204)
+    response["HX-Redirect"] = reverse("document_intake:document-list")
+    return response
+
+
 def _uuids(values: list[str]) -> list[uuid.UUID]:
     ids = []
     for value in values[:MAX_BULK_DELETE]:
@@ -614,6 +630,7 @@ def document_review(request: HttpRequest, pk: Any) -> HttpResponse:
             portal_enabled=export.portal_enabled(),
             portal_send=_portal_send_context(request, document),
             can_delete=lifecycle.can_delete(document.status),
+            can_purge=can_review and lifecycle.can_delete(document.status),
             split_parts=list(
                 Document.objects.filter(split_from=document).order_by("source_first_page")
             ),

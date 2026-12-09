@@ -161,7 +161,7 @@ def test_a_spent_code_says_go_back_to_the_portal(client) -> None:
     ("extra", "said"),
     [
         ({"category": "Certificates"}, b"are not scanned here"),
-        ({"file_type": "heic"}, b"cannot be read here yet"),
+        ({"file_type": "docx"}, b"cannot be read here"),
         ({"size": 26 * 1024 * 1024}, b"larger than 25 MB"),
     ],
 )

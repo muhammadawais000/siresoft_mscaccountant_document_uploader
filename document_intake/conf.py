@@ -17,6 +17,10 @@ DEFAULTS: dict[str, Any] = {
         "application/pdf": (".pdf",),
         "image/jpeg": (".jpg", ".jpeg"),
         "image/png": (".png",),
+        # iPhone photos. Turned into JPEG on arrival (services/upload.py): the rest of the
+        # pipeline only ever sees PDF, JPEG and PNG.
+        "image/heic": (".heic", ".heif"),
+        "image/heif": (".heif", ".heic"),
     },
     # Images above this many pixels are rejected (decompression-bomb guard).
     "MAX_IMAGE_PIXELS": 50_000_000,

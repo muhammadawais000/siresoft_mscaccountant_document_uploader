@@ -181,7 +181,7 @@ access log (`gunicorn.conf.py`) leaves out query strings, so `?code=` is not log
 `staff {id, name}`. Then it redirects to `/intake/portal/<id>/`, a page of its own, so a
 refresh does not spend the code again. A 404 from the portal shows "This link is no longer
 valid. Go back to the portal and click Scan again." A category other than the four, a file
-type other than PDF/JPG/PNG, or a file over 25 MB is refused before anything is stored.
+type other than PDF/JPG/PNG/HEIC, or a file over 25 MB is refused before anything is stored.
 
 | Portal category | Read as |
 |---|---|
@@ -222,6 +222,27 @@ Excel holds every invoice, with an "Invoice" column naming its pages.
 - 401: stops; the page asks staff to tell the administrator. Other 4xx: stops and shows
   the portal's `error` / `message` / `detail` text.
 - The page shows the state next to the button: Sending, Sent, Trying again or Failed.
+
+**5. A file that is not its category.** The file is read as its category, and the model
+is also asked what it looks like (one more short question). When the answer is another kind
+of document, the review page shows the warning "This doesn't look like a bank statement: it
+reads as an invoice or bill. Check the category in the portal before going on." Receipts
+and invoices count as one kind here. Uploads where the type is chosen in this system are
+not asked again.
+
+**6. iPhone photos (HEIC/HEIF)** are accepted everywhere (upload page, portal, card
+receipts) and turned into JPEG on arrival, the way they were taken (EXIF rotation); the
+JPEG is what is stored and read.
+
+**7. Delete permanently** (review page, "More" menu; API
+`POST .../documents/<id>/delete-permanently/`, answers `{"deleted": n}`). Reviewers only,
+not for approved or exported documents. It removes the stored file, receipt files, every
+extraction result with its fields, lines and issues, and the Excels kept for the portal;
+for a split file, every part too. The document row stays without its name, marked
+`purged_at`, because the audit trail points to it. The audit trail itself is not changed
+(it is append-only), so an edit's entry still holds the values typed then; a new entry
+records who deleted the document and when. Scanning the same portal document again
+fetches it as new work.
 
 The older **Send to portal (JSON)** of section 10 is separate and stays off unless
 `INTAKE_PORTAL_EXPORT_URL` is set.

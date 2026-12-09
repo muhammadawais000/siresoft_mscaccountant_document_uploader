@@ -12,7 +12,7 @@
   hx-confirm asks "OK / Cancel" before sending.
 {% endcomment %}
 {% block actions %}
-  {% if editable or can_reprocess %}
+  {% if editable or can_reprocess or can_purge %}
   <details class="menu">
     <summary class="btn">More</summary>
     <div class="menu__list">
@@ -32,6 +32,12 @@
       <button class="menu__item" type="button"
               hx-post="{% url 'document_intake:reprocess' document.pk %}"
               hx-confirm="{% if document.status == 'split' %}Split this file again? The documents made from it are deleted and made again.{% else %}Run extraction again? A new version is created; the current one stays in the history.{% endif %}">{% if document.status == 'split' %}Split again{% else %}Reprocess{% endif %}</button>
+      {% endif %}
+      {% if can_purge %}
+      <button class="menu__item" type="button"
+              hx-post="{% url 'document_intake:purge-document' document.pk %}"
+              hx-confirm="Delete “{{ document.original_filename }}” permanently?{% if document.status == 'split' %} Every document made from it is deleted too.{% endif %} The file and everything read from it are removed and cannot be brought back. The audit trail keeps who deleted it and when."
+              data-confirm-action="Delete permanently">Delete permanently</button>
       {% endif %}
     </div>
   </details>

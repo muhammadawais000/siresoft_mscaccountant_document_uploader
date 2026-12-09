@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import logging
 import re
 import unicodedata
@@ -12,9 +13,9 @@ from pathlib import PurePosixPath
 from typing import Any
 
 import magic
-from django.core.files.uploadedfile import UploadedFile
+from django.core.files.uploadedfile import SimpleUploadedFile, UploadedFile
 from django.db import transaction
-from PIL import Image, UnidentifiedImageError
+from PIL import Image, ImageOps, UnidentifiedImageError
 
 from document_intake.conf import intake_settings
 from document_intake.exceptions import UploadRejected
@@ -23,6 +24,17 @@ from document_intake.models import AuditAction, DocType, Document, DocumentStatu
 from . import audit
 
 logger = logging.getLogger(__name__)
+
+# HEIC/HEIF photos (iPhone) are turned into JPEG before they are stored.
+HEIF_TYPES = frozenset({"image/heic", "image/heif"})
+_JPEG_QUALITY = 92
+
+try:  # pillow-heif teaches Pillow to open HEIC/HEIF
+    from pillow_heif import register_heif_opener
+
+    register_heif_opener()
+except ImportError:  # pragma: no cover - the dependency is in pyproject.toml
+    pass
 
 _MAGIC_SNIFF_BYTES = 8192
 _HASH_CHUNK = 1024 * 1024
@@ -122,6 +134,41 @@ def validate_upload(upload: UploadedFile[bytes]) -> ValidatedFile:
     )
 
 
+def as_jpeg(upload: UploadedFile[bytes], validated: ValidatedFile) -> UploadedFile[bytes]:
+    """A HEIC/HEIF photo as a JPEG file (turned the way it was taken); other files as they are.
+
+    Raises:
+        UploadRejected: the photo could not be read.
+    """
+    if validated.mime_type not in HEIF_TYPES:
+        return upload
+    upload.seek(0)
+    try:
+        with Image.open(upload) as img:
+            picture = ImageOps.exif_transpose(img).convert("RGB")
+    except (UnidentifiedImageError, OSError, ValueError) as exc:
+        raise UploadRejected("The photo (HEIC) is damaged or unreadable.") from exc
+    finally:
+        upload.seek(0)
+    buffer = io.BytesIO()
+    picture.save(buffer, format="JPEG", quality=_JPEG_QUALITY)
+    stem = PurePosixPath(validated.original_filename).stem or "photo"
+    return SimpleUploadedFile(f"{stem}.jpg", buffer.getvalue(), content_type="image/jpeg")
+
+
+def prepare_upload(upload: UploadedFile[bytes]) -> tuple[UploadedFile[bytes], ValidatedFile]:
+    """Validate ``upload``; a HEIC/HEIF photo comes back as a validated JPEG.
+
+    Raises:
+        UploadRejected: with a message safe to show to the uploader.
+    """
+    validated = validate_upload(upload)
+    converted = as_jpeg(upload, validated)
+    if converted is upload:
+        return upload, validated
+    return converted, validate_upload(converted)
+
+
 def find_duplicate(
     sha256: str, *, uploaded_by: Any, owner_reference: uuid.UUID | None
 ) -> Document | None:
@@ -148,15 +195,18 @@ def create_document(
     request_reference: str = "",
     company_name: str = "",
     enqueue: bool = True,
+    verify_doc_type: bool = False,
 ) -> Document:
     """Validate and store an upload, write the audit entry, and queue extraction.
 
     Exact duplicates (same SHA-256 for the same owner) are kept and linked via
     ``duplicate_of``. With SKIP_EXTRACTION_FOR_DUPLICATES (default) they go straight to
     status ``duplicate`` and are not sent to the model. ``enqueue=False`` lets a caller run
-    extraction itself (e.g. the demo seeder).
+    extraction itself (e.g. the demo seeder). ``verify_doc_type``: ``doc_type`` was chosen
+    by someone else (the portal's category); the model is asked too, and a file that does
+    not look like it gets a warning.
     """
-    validated = validate_upload(upload)
+    upload, validated = prepare_upload(upload)
     duplicate = find_duplicate(
         validated.sha256, uploaded_by=uploaded_by, owner_reference=owner_reference
     )
@@ -171,6 +221,7 @@ def create_document(
         size_bytes=validated.size_bytes,
         sha256=validated.sha256,
         doc_type=doc_type,
+        verify_doc_type=verify_doc_type and doc_type != DocType.AUTO,
         duplicate_of=duplicate,
     )
     skip_extraction = duplicate is not None and intake_settings.SKIP_EXTRACTION_FOR_DUPLICATES

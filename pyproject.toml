@@ -21,6 +21,7 @@ dependencies = [
     "gunicorn>=23.0",
     "whitenoise>=6.7",
     "pydantic>=2.9",
+    "pillow-heif>=0.18",
 ]
 
 [project.optional-dependencies]

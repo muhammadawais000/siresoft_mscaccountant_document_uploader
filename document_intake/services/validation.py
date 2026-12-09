@@ -20,6 +20,7 @@ from document_intake.extraction import statement_processor as processor
 from document_intake.extraction.schemas import OPTIONAL_KEYS, REVIEWER_KEYS, family
 from document_intake.models import (
     DocType,
+    Document,
     ExtractedField,
     ExtractedLine,
     ExtractionResult,
@@ -279,6 +280,39 @@ def pages_not_read(data: Mapping[str, Any]) -> list[Issue]:
     ]
 
 
+# Receipts and invoices are told apart loosely, by the model and by people alike: either is
+# a bill, so one taken for the other is not worth a warning.
+_KIND: dict[str, str] = {DocType.RECEIPT: "bill", DocType.INVOICE: "bill"}
+_A_TYPE: dict[str, str] = {
+    DocType.BANK_STATEMENT: "a bank statement",
+    DocType.CREDIT_CARD_STATEMENT: "a credit card statement",
+    DocType.RECEIPT: "a receipt",
+    DocType.INVOICE: "an invoice or bill",
+}
+
+
+def doc_type_mismatch(document: Document) -> list[Issue]:
+    """The type was given by someone else (the portal's category) and the model reads the
+    file as another kind of document: certificates filed as bank statements, and such."""
+    split_from = document.split_from
+    checked = document.verify_doc_type or bool(split_from and split_from.verify_doc_type)
+    given, seen = document.doc_type, document.detected_doc_type
+    if not checked or given == DocType.AUTO or not seen or given == seen:
+        return []
+    if given not in _A_TYPE or seen not in _A_TYPE:
+        return []
+    if _KIND.get(given, given) == _KIND.get(seen, seen):
+        return []
+    return [
+        Issue(
+            "doc_type_mismatch",
+            Sev.WARNING,
+            f"This doesn't look like {_A_TYPE[given]}: it reads as {_A_TYPE[seen]}. "
+            "Check the category in the portal before going on.",
+        )
+    ]
+
+
 def _key(issue: Issue | ValidationIssue) -> IssueKey:
     return (issue.rule_code, issue.field_key or "", issue.line_no, issue.message)
 
@@ -304,6 +338,7 @@ def validate_result(result: ExtractionResult) -> list[ValidationIssue]:
         found += amounts_not_in_text(result.raw_text, field_rows, fields)
         found += subtotal_set_aside(result.structured_data, fields)
     found += pages_not_read(result.structured_data or {})
+    found += doc_type_mismatch(result.document)
     if doc_type == DocType.BANK_STATEMENT:
         found += bank_totals(result.structured_data, lines)
     if family(doc_type) == "statement":

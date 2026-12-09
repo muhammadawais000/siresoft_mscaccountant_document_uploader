@@ -85,6 +85,7 @@ REVIEW_ACTIONS = frozenset(
         "export_json",
         "send_to_portal",
         "decide_same_value",
+        "purge",
     }
 )
 
@@ -538,6 +539,26 @@ class DocumentViewSet(
         response["Content-Disposition"] = content_disposition_header(True, filename) or ""
         response["Cache-Control"] = "private, no-store"
         return response
+
+    @extend_schema(
+        summary="Delete permanently",
+        request=None,
+        responses={
+            200: OpenApiResponse(description='{"deleted": 1} (documents removed, with parts)'),
+            409: OpenApiResponse(description="Approved or exported: cannot be deleted."),
+        },
+    )
+    @action(
+        detail=True,
+        methods=["post"],
+        url_path="delete-permanently",
+        url_name="delete-permanently",
+    )
+    def purge(self, request: Request, pk: str | None = None) -> Response:
+        """Remove the file and everything read from it; the audit trail stays."""
+        from document_intake.services import purge
+
+        return Response({"deleted": purge.purge_document(self.get_object(), request.user)})
 
     @extend_schema(
         request=None,

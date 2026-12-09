@@ -25,6 +25,7 @@ from document_intake.exceptions import (
     DocumentTooLarge,
     ExtractionError,
     InvalidTransition,
+    ProviderUnavailable,
 )
 from document_intake.extraction import (
     invoice_text,
@@ -206,6 +207,21 @@ def classify_fitting(
     return str(response.data["doc_type"]), used
 
 
+def _check_type(provider: ExtractionProvider, prepared: PreparedInput, given: str) -> str:
+    """What the model takes the file for, when the type was given by someone else (the
+    portal's category). Only for a warning: the file is still read as ``given``, and a
+    failed check is not a failed document."""
+    if not intake_settings.FEATURE_AUTO_CLASSIFY:
+        return ""
+    try:
+        return classify_fitting(provider, prepared)[0]
+    except ProviderUnavailable:
+        raise
+    except ExtractionError as exc:
+        logger.warning("type check skipped", extra={"given": given, "error": exc.code})
+        return ""
+
+
 def _start(document_id: uuid.UUID | str) -> Document | None:
     """Claim the document for processing; None if it is not in a runnable state."""
     with transaction.atomic():
@@ -286,6 +302,8 @@ def _extract(
         doc_type = detected
         if used is not prepared:
             prepared = used  # the model takes no more pages than this at once
+    elif document.verify_doc_type:
+        detected = _check_type(provider, prepared, doc_type)
 
     # Several invoices or receipts in one PDF: each becomes its own document, read alone.
     parts = splitting.parts_of(document, doc_type, every_page)

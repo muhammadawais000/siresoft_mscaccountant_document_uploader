@@ -24,7 +24,7 @@ from document_intake.models import (
 )
 
 from . import audit
-from .upload import validate_upload
+from .upload import prepare_upload
 
 logger = logging.getLogger(__name__)
 
@@ -41,7 +41,7 @@ def attach(
         InvalidTransition: not a card statement, still processing, or not a purchase.
         ExtractedLine.DoesNotExist: no such line on the latest result.
     """
-    validated = validate_upload(upload)
+    upload, validated = prepare_upload(upload)
     with transaction.atomic():
         locked: Document = Document.objects.select_for_update().get(pk=document.pk)
         if locked.effective_doc_type != DocType.CREDIT_CARD_STATEMENT:

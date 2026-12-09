@@ -99,6 +99,9 @@ class Document(SoftDeleteModel):
     detected_doc_type = models.CharField(
         max_length=32, choices=DocType.choices, blank=True, default=""
     )
+    # The type was given by someone else (the portal's category): the model is asked too,
+    # and the review page warns when the file does not look like that type.
+    verify_doc_type = models.BooleanField(default=False)
     status = models.CharField(
         max_length=32, choices=DocumentStatus.choices, default=DocumentStatus.UPLOADED
     )
@@ -106,6 +109,9 @@ class Document(SoftDeleteModel):
         max_length=16, choices=ExtractionMethod.choices, blank=True, default=""
     )
     page_count = models.PositiveIntegerField(null=True, blank=True)
+    # Deleted permanently: the file and every extracted value are gone; this row stays
+    # (without its name) only because the audit trail points to it.
+    purged_at = models.DateTimeField(null=True, blank=True)
     error_message = models.CharField(
         max_length=500,
         blank=True,

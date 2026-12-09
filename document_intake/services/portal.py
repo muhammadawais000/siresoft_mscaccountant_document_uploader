@@ -71,7 +71,14 @@ CATEGORY_TYPES = {
     "receipts": DocType.RECEIPT,
 }
 # The portal's file types, and the extension the file is stored with.
-FILE_TYPES = {"pdf": ".pdf", "jpg": ".jpg", "jpeg": ".jpg", "png": ".png"}
+FILE_TYPES = {
+    "pdf": ".pdf",
+    "jpg": ".jpg",
+    "jpeg": ".jpg",
+    "png": ".png",
+    "heic": ".heic",  # iPhone photos: turned into JPEG on arrival
+    "heif": ".heif",
+}
 
 _CODE = re.compile(r"^[A-Za-z0-9._~-]{1,256}$")
 _PORTAL_ID = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
@@ -221,7 +228,7 @@ def check_readable(opened: Opened) -> None:
         )
     if opened.file_type not in FILE_TYPES:
         raise UploadRejected(
-            f"This file type ({opened.file_type}) cannot be read here yet. PDF, JPG and PNG can."
+            f"This file type ({opened.file_type}) cannot be read here. PDF, JPG, PNG and HEIC can."
         )
     max_bytes: int = intake_settings.MAX_UPLOAD_BYTES
     if opened.size > max_bytes:
@@ -432,6 +439,7 @@ def download_once(link_id: str) -> Outcome:
                 uploaded_by=link.first_opened_by,
                 doc_type=link.doc_type,
                 request_reference=link.portal_document_id,
+                verify_doc_type=True,
             )
         except _TryAgain as exc:
             link.error = str(exc)
