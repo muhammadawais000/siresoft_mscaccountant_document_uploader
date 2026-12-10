@@ -9,24 +9,7 @@ What it changes: only who reads the scan. Its words go to the same column reader
 same checks as Tesseract's (`extraction/ocr_layout.py`, `bank_layout.py`). The vision
 model, the balance checks and the review page are unchanged.
 
-## Turn it on (Docker)
-
-In `.env.server`:
-
-```
-INSTALL_PADDLE=true
-INTAKE_OCR_ENGINE=paddle
-# INTAKE_PADDLE_OCR_CPU_THREADS=8
-INTAKE_OCR_DPI=200
-```
-
-Then build and restart. The image grows by about 1.2 GB plus the model files, which are
-downloaded during the build (the server needs internet access for that build only).
-
-Check that it loaded: the worker log shows `PaddleOCR loaded` at the first scan. If it
-shows `PaddleOCR not available, using Tesseract`, the scan was read by Tesseract as before.
-
-## Turn it on (CentOS, systemd)
+## Turn it on
 
 In `/etc/msc-intake/intake.env`:
 
@@ -36,10 +19,13 @@ INTAKE_OCR_ENGINE=paddle
 PADDLE_PDX_CACHE_HOME=/var/lib/msc-intake/paddlex
 ```
 
-Then `sudo deploy/centos/install.sh`. It installs the "paddle" extra and the system
-libraries (mesa-libGL, glib2, libgomp), and downloads the model files into
+Then `sudo deploy/rocky/install.sh`. It installs the "paddle" extra and the system
+libraries (libglvnd-glx, glib2, libgomp), and downloads the model files into
 `PADDLE_PDX_CACHE_HOME`. That folder must be writable by the service (the worker runs
 with `ProtectSystem=strict`; `/var/lib/msc-intake` is its writable folder).
+
+Check that it loaded: the worker log shows `PaddleOCR loaded` at the first scan. If it
+shows `PaddleOCR not available, using Tesseract`, the scan was read by Tesseract as before.
 
 ## Turn it off
 

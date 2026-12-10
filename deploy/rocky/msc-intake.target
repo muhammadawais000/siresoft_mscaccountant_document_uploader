@@ -1,0 +1,8 @@
+# The whole app: `sudo systemctl start|stop|restart msc-intake.target`.
+# (msc-intake.service, without "target", is the old Docker app.)
+[Unit]
+Description=MSC document intake (web + worker + Nginx)
+Wants=msc-intake-web.service msc-intake-worker.service msc-intake-nginx.service
+
+[Install]
+WantedBy=multi-user.target

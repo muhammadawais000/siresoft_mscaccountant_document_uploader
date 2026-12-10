@@ -12,7 +12,7 @@ and totals per card. When a check fails on a correct statement, find out what th
 not read:
 
 ```bash
-docker compose exec web python manage.py inspect_statement /path/to/statement.pdf
+uv run python manage.py inspect_statement /path/to/statement.pdf
 ```
 
 It shows, without calling the model and without storing anything:
@@ -74,7 +74,7 @@ The code then checks the model's numbers against OCR's text, as it does with a P
 
 The review page shows "Vision model, checked with OCR". Without Tesseract installed
 (`OCR_ENABLED`, `OCR_COMMAND` in `DOCUMENT_INTAKE`) the vision model's answer stands alone and
-scans are checked by arithmetic only. Tesseract is part of the Docker image (English and
+scans are checked by arithmetic only. The server's install.sh installs Tesseract (English and
 French); set `OCR_LANGUAGES` to `eng+fra` for French documents.
 
 ## Bank account statements

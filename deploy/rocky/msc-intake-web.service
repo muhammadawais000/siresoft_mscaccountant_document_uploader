@@ -1,9 +1,8 @@
-# Django behind gunicorn, on 127.0.0.1:8000. Nginx in front (see nginx-msc-intake.conf).
+# Django behind gunicorn, reachable only from this server. Nginx in front.
 [Unit]
 Description=MSC document intake - web (gunicorn)
 PartOf=msc-intake.target
-# Ordering only: PostgreSQL / Redis may also run on another server.
-After=network-online.target postgresql.service redis.service valkey.service
+After=network-online.target postgresql.service valkey.service redis.service
 Wants=network-online.target
 
 [Service]
@@ -11,11 +10,15 @@ Type=simple
 User=msc-intake
 Group=msc-intake
 WorkingDirectory=/opt/msc-intake/app
+Environment=HOME=/var/lib/msc-intake GUNICORN_BIND=127.0.0.1:8010 GUNICORN_WORKERS=3 GUNICORN_THREADS=4
 EnvironmentFile=/etc/msc-intake/intake.env
+# Threads: a question to the model can take minutes and must not hold up the other pages.
 ExecStart=/opt/msc-intake/venv/bin/gunicorn config.wsgi:application \
     --bind ${GUNICORN_BIND} \
     --workers ${GUNICORN_WORKERS} \
-    --timeout 120 \
+    --worker-class gthread \
+    --threads ${GUNICORN_THREADS} \
+    --timeout 900 \
     --no-control-socket \
     --access-logfile - \
     --error-logfile -

@@ -1,0 +1,20 @@
+# The app's own Nginx, in front of gunicorn. The system's nginx.service is not used.
+[Unit]
+Description=MSC document intake - Nginx
+PartOf=msc-intake.target
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStartPre=/usr/sbin/nginx -t -q -c /etc/msc-intake/nginx.conf
+ExecStart=/usr/sbin/nginx -c /etc/msc-intake/nginx.conf -g "daemon off;"
+ExecReload=/bin/kill -s HUP $MAINPID
+KillSignal=SIGQUIT
+TimeoutStopSec=10
+Restart=always
+RestartSec=5
+PrivateTmp=true
+
+[Install]
+WantedBy=msc-intake.target

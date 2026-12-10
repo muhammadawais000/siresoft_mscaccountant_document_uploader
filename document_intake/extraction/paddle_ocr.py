@@ -1,9 +1,9 @@
 """PaddleOCR (PP-OCR, Apache 2.0) as the OCR that reads scans, instead of Tesseract.
 
-Optional: installed with the "paddle" extra (``uv sync --extra paddle``, or the Docker
-build argument INSTALL_PADDLE=true) and chosen with INTAKE_OCR_ENGINE=paddle. It runs
+Optional: installed with the "paddle" extra (``uv sync --extra paddle``; on the server
+INSTALL_PADDLE=true in intake.env) and chosen with INTAKE_OCR_ENGINE=paddle. It runs
 on this machine's CPU; nothing is sent anywhere. Its model files are downloaded once, when
-the image is built (or on first use), into PADDLE_PDX_CACHE_HOME.
+it is installed (or on first use), into PADDLE_PDX_CACHE_HOME.
 
 Each process loads PaddleOCR once, on first use, and reads one page at a time (a Paddle
 predictor must not run in two threads at once); Paddle spreads one page over

@@ -1,8 +1,8 @@
-# Celery worker: runs the extraction tasks (talks to Ollama).
+# Celery worker: reads documents (OCR, Ollama) and talks to the MSC portal.
 [Unit]
 Description=MSC document intake - worker (celery)
 PartOf=msc-intake.target
-After=network-online.target postgresql.service redis.service valkey.service ollama.service
+After=network-online.target postgresql.service valkey.service redis.service ollama.service
 Wants=network-online.target
 
 [Service]
@@ -10,6 +10,7 @@ Type=simple
 User=msc-intake
 Group=msc-intake
 WorkingDirectory=/opt/msc-intake/app
+Environment=HOME=/var/lib/msc-intake LOG_LEVEL=INFO CELERY_CONCURRENCY=1
 EnvironmentFile=/etc/msc-intake/intake.env
 ExecStart=/opt/msc-intake/venv/bin/celery -A config worker \
     --loglevel=${LOG_LEVEL} \
@@ -19,6 +20,7 @@ Restart=always
 RestartSec=5
 # Let a running extraction finish (acks_late re-queues it if the worker is killed).
 KillSignal=SIGTERM
+KillMode=mixed
 TimeoutStopSec=300
 
 NoNewPrivileges=true

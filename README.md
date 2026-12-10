@@ -19,12 +19,12 @@ can be exported as CSV.
 
 ## Quick start (about 10 minutes)
 
-Requirements: Docker, [uv](https://docs.astral.sh/uv/), and (optionally) Ollama.
+Requirements: [uv](https://docs.astral.sh/uv/), PostgreSQL 16, Redis or Valkey, and
+(optionally) Ollama. Point `DATABASE_URL` and `CELERY_*` in `.env` at the database and Redis.
 
 ```bash
 cp .env.example .env              # set DJANGO_SECRET_KEY to a long random string
 make install                      # Python 3.12 venv, dependencies, git hooks
-make services                     # postgres on 127.0.0.1:55433, redis on 127.0.0.1:56380
 make migrate
 make seed                         # demo user + 3 sample documents; prints the password
 make run                          # http://localhost:8000  (sign in as "demo")
@@ -33,9 +33,6 @@ make worker                       # in a second terminal: runs extractions
 
 `make seed` works **without Ollama**: the sample documents use canned extraction output.
 One sample (the card statement) is deliberately inconsistent so validation errors show.
-
-To run everything in containers instead: `make up` (postgres, redis, web, worker), then
-`docker compose exec web python manage.py seed_demo`.
 
 ### Connecting Ollama
 
@@ -47,10 +44,7 @@ To run everything in containers instead: `make up` (postgres, redis, web, worker
 3. Check: `make check-ollama` (or `uv run python manage.py check_ollama --probe` to also run
    a tiny real request).
 
-From inside Docker, the web and worker containers reach the host's Ollama at
-`http://host.docker.internal:11434` (override with `OLLAMA_BASE_URL_DOCKER`). Ollama only
-listens on `127.0.0.1` by default; on a server set `OLLAMA_HOST` so the containers can
-reach it, and keep port 11434 closed to the outside with a firewall.
+Keep Ollama's port 11434 closed to the outside with a firewall.
 
 Size `OLLAMA_NUM_CTX` (default 16384 tokens) to your model and RAM: long statements need
 a large context window, and Ollama's own default is much smaller.
@@ -98,12 +92,10 @@ page/size guards, tax rate, permission hooks and feature flags.
 
 ## Production notes
 
-- **Server with Docker + GPU Ollama on the host:** see
-  [docs/DEPLOY_DOCKER_SERVER.md](docs/DEPLOY_DOCKER_SERVER.md) (`docker-compose.server.yml`).
-- **CentOS / RHEL server with systemd:** see [docs/DEPLOY_CENTOS.md](docs/DEPLOY_CENTOS.md)
-  (`deploy/centos/install.sh` installs web + worker as background services).
+- **Server (Rocky / RHEL 10, systemd, no Docker):** see
+  [docs/DEPLOY_ROCKY.md](docs/DEPLOY_ROCKY.md). `deploy/rocky/install.sh` installs the web,
+  worker and Nginx services; `deploy/rocky/from-docker.sh` moves an existing Docker install.
 - Use `DJANGO_SETTINGS_MODULE=config.settings.prod` (secure cookies, HSTS, SSL redirect).
-  The Docker image runs gunicorn; `docker-compose.yml` is for local development.
 - Put Nginx in front: terminate TLS, set `X-Forwarded-Proto`, and set
   `client_max_body_size 26m;` so the 25 MB upload limit is enforced before Django.
 - Serve `/static/` (after `collectstatic`). **Never** serve `INTAKE_PRIVATE_STORAGE_ROOT`:
