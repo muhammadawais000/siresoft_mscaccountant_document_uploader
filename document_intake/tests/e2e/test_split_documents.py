@@ -232,7 +232,37 @@ def test_the_list_shows_each_invoice_with_its_date(client, user):
         assert f'<td class="num">{day}</td>' in page
     assert "Page 2 of supplier invoices.pdf" in page
     assert "4 documents found in this file, each listed on its own" in page
-    assert "Split into documents" in page
+    assert '<span class="badge badge--ok">Split complete</span>' in page
+
+
+@pytest.mark.django_db
+def test_a_split_file_reads_splitting_until_every_part_is_read(client, user):
+    parent = upload(user, FOUR)
+    run_extraction(parent.id, FakeProvider(dict(ANSWER)))
+    parts = list(Document.objects.filter(split_from=parent))
+    client.force_login(user)
+    listing = reverse("document_intake:document-list")
+    review = reverse("document_intake:document-review", args=[parent.pk])
+    status = reverse("document_intake:review-status", args=[parent.pk])
+
+    def pages():
+        return [client.get(url).content.decode() for url in (listing, review)]
+
+    for part in parts[:-1]:
+        run_extraction(part.id, FakeProvider(dict(ANSWER)))
+    for page in pages():  # one invoice is still waiting
+        assert "Splitting</span>" in page
+        assert "Split complete" not in page
+        assert 'every 4s"' in page  # the page asks again by itself
+    assert "HX-Refresh" not in client.get(status, HTTP_HX_REQUEST="true")
+
+    # One that failed is finished too: nothing is being read any more.
+    Document.objects.filter(pk=parts[-1].pk).update(status="failed")
+    for page in pages():
+        assert "Split complete</span>" in page
+        assert "Splitting" not in page
+        assert "every 4s" not in page
+    assert client.get(status, HTTP_HX_REQUEST="true")["HX-Refresh"] == "true"
 
 
 @pytest.mark.django_db

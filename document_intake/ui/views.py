@@ -35,6 +35,7 @@ from django.http import (
 from django.http.response import HttpResponseBase
 from django.shortcuts import get_object_or_404, render
 from django.urls import NoReverseMatch, reverse
+from django.utils.cache import patch_vary_headers
 from django.utils.http import content_disposition_header
 from django.views.decorators.http import require_GET, require_POST
 
@@ -134,13 +135,21 @@ CONTENT_SECURITY_POLICY = "; ".join(
 
 
 def intake_view(view: Callable[..., HttpResponseBase]) -> Callable[..., HttpResponseBase]:
-    """Login required + the Content-Security-Policy header on every response."""
+    """Login required + the Content-Security-Policy header on every response.
+
+    Pages are not kept in the browser's cache. One address can answer with a whole page or,
+    to HTMX, with a piece of it (the documents list): a cached piece would be shown alone,
+    without the page around it, when the user presses Back.
+    """
 
     @login_required
     @functools.wraps(view)
     def wrapper(request: HttpRequest, *args: Any, **kwargs: Any) -> HttpResponseBase:
         response = view(request, *args, **kwargs)
         response.setdefault("Content-Security-Policy", CONTENT_SECURITY_POLICY)
+        patch_vary_headers(response, ["HX-Request"])
+        if is_htmx(request) or response.get("Content-Type", "").startswith("text/html"):
+            response.setdefault("Cache-Control", "private, no-store")
         return response
 
     return wrapper
@@ -148,6 +157,21 @@ def intake_view(view: Callable[..., HttpResponseBase]) -> Callable[..., HttpResp
 
 def is_htmx(request: HttpRequest) -> bool:
     return request.headers.get("HX-Request") == "true"
+
+
+def is_splitting(document: Document) -> bool:
+    """A file was split, and some of the documents made from it are still being read."""
+    return (
+        document.status == DocumentStatus.SPLIT
+        and Document.objects.filter(split_from=document, status__in=IN_PROGRESS).exists()
+    )
+
+
+def status_text(document: Document, splitting: bool) -> str:
+    """The status badge: a split file reads "Splitting" until all its documents are read."""
+    if document.status != DocumentStatus.SPLIT:
+        return document.get_status_display()
+    return "Splitting" if splitting else "Split complete"
 
 
 def _logout_url() -> str | None:
@@ -238,13 +262,15 @@ def document_list(request: HttpRequest) -> HttpResponse:
         doc.can_delete = lifecycle.can_delete(doc.status)  # type: ignore[attr-defined]
         if doc.status == DocumentStatus.SPLIT:
             doc.part_count = Document.objects.filter(split_from=doc).count()  # type: ignore[attr-defined]
+        doc.splitting = is_splitting(doc)  # type: ignore[attr-defined]
+        doc.status_text = status_text(doc, doc.splitting)  # type: ignore[attr-defined]
     context = {
         "page": page,
         "form": form,
         "ordering": form.cleaned_data.get("ordering") if form.is_valid() else "",
         "filtered": bool(form.filters().keys() - {"ordering"}),
         # Keep asking for this table every few seconds while something is still processing.
-        "poll": any(doc.status in IN_PROGRESS for doc in page),
+        "poll": any(doc.status in IN_PROGRESS or doc.splitting for doc in page),  # type: ignore[attr-defined]
         "poll_seconds": POLL_SECONDS,
     }
     if is_htmx(request):
@@ -615,8 +641,11 @@ def document_review(request: HttpRequest, pk: Any) -> HttpResponse:
     if can_review:
         same_value.recheck(document)
     context = review_context(document, can_review=can_review)
+    splitting = is_splitting(document)
     context.update(
         _page_context(
+            splitting=splitting,
+            status_text=status_text(document, splitting),
             page_count=_page_count(document),
             page_number=1,
             can_reject=can_review and document.status in CAN_REJECT,
@@ -650,7 +679,7 @@ def _portal_send_context(request: HttpRequest, document: Document) -> dict[str, 
 def review_status(request: HttpRequest, pk: Any) -> HttpResponse:
     """Polled while extraction runs. 204 = still running (HTMX does nothing)."""
     document = get_document(request, pk)
-    if document.status in IN_PROGRESS:
+    if document.status in IN_PROGRESS or is_splitting(document):
         return HttpResponse(status=204)
     return refresh_page()
 

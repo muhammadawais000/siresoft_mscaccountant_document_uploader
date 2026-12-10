@@ -620,3 +620,17 @@ def test_the_documents_list_shows_only_open_errors(ui_client, user) -> None:
     assert "1 error" in cells[errors.pk]
     assert "badge--err" in cells[errors.pk]
     assert cells[warnings.pk].strip() == "—"
+
+
+# ------------------------------------------------------------------ the Back button
+
+
+def test_back_never_shows_a_piece_of_the_list_without_its_page(ui_client) -> None:
+    """The page and its table share one address: a cached table came back on its own, with
+    no sidebar or styles, when the user pressed Back."""
+    for headers in ({}, HTMX):
+        response = ui_client.get(LIST, **headers)
+        assert "HX-Request" in response["Vary"]
+        assert "no-store" in response["Cache-Control"]
+    assert "sidebar" not in ui_client.get(LIST, **HTMX).content.decode()
+    assert "sidebar" in ui_client.get(LIST).content.decode()

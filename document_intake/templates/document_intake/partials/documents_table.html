@@ -3,7 +3,8 @@
   The documents table. The server sends this piece again when:
   - a filter, sort or page changes (the filter form and the pager links ask for it),
   - an upload finishes (the "documents-changed" event below),
-  - every few seconds, but ONLY while a document is still uploaded/processing ("poll").
+  - every few seconds, but ONLY while a document is still uploaded/processing, or the
+    documents made from a split file are ("poll").
   When nothing is processing any more, the new piece has no "every" trigger, so the
   polling stops by itself.
 {% endcomment %}
@@ -62,7 +63,7 @@
           <td>{{ doc.type_label }}</td>
           {# The document's own date (invoice date, statement date or period end), once read. #}
           <td class="num">{{ doc.document_date|default:"—" }}</td>
-          <td><span class="badge badge--{{ doc.status|tone }}">{{ doc.get_status_display }}</span></td>
+          <td><span class="badge badge--{% if doc.status == "split" and not doc.splitting %}ok{% else %}{{ doc.status|tone }}{% endif %}">{{ doc.status_text }}</span></td>
           <td class="num">{{ doc.created_at|date:"M j, Y, H:i" }}</td>
           <td class="num">
             {# Errors only: warnings are listed on the review page. #}
