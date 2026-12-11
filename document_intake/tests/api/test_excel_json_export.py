@@ -61,6 +61,11 @@ def test_excel_of_a_bank_statement_before_approval(staff_client, user) -> None:
     found = sheets(response.content)
     assert list(found) == ["Transactions", "Summary", "Journal", "Issues"]
     assert ["Review status", "pending"] in found["Summary"]
+    assert ["Company", "Not provided"] in found["Summary"]
+    # The bank's side in its own words; debit and credit are the company's (Journal).
+    assert {"Withdrawal", "Deposit"} <= set(found["Transactions"][0])
+    assert not {"Debit", "Credit"} & set(found["Transactions"][0])
+    assert {"debit", "credit"} <= set(found["Journal"][0])
     header, *rows = found["Transactions"]
     assert header[:3] == ["Line", "Date", "Description"] or "Description" in header
     assert any("Rent" in row for row in rows)

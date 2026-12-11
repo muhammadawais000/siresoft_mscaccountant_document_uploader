@@ -321,7 +321,8 @@ def _text_first(
 
     merged = bank.replace_pages(statement, bank.rows_from_pages(answers), numbers)
     summary = dict(data.get("summary_read") or {})
-    for key, value in bank.model_summary(answers).items():
+    found = bank.check_model_summary(bank.model_summary(answers), reader.pages)
+    for key, value in found.items():
         if not summary.get(key):
             summary[key] = value
     scanned = reader.prepared.vision
@@ -427,7 +428,8 @@ def _from_text(
             logger.warning("summary request failed", extra={"error": type(exc).__name__})
         else:
             model = reader.model
-            for key, value in bank.model_summary([(1, answer)]).items():
+            found = bank.check_model_summary(bank.model_summary([(1, answer)]), pages)
+            for key, value in found.items():
                 if not summary.get(key):
                     summary[key] = value
     data = bank.build_data(statement, summary, in_text=None, from_text=True)
@@ -442,7 +444,7 @@ def _from_text(
 def _by_page(reader: _Pages) -> dict[str, Any]:
     answers = reader.ask(reader.numbers())
     statement = bank.rows_from_pages(answers)
-    summary = bank.model_summary(answers)
+    summary = bank.check_model_summary(bank.model_summary(answers), reader.pages)
     _general(summary, reader.prepared.checking_text)
     in_text = bank.text_amounts(reader.prepared.checking_text)
     return bank.build_data(statement, summary, in_text=in_text, from_text=False)

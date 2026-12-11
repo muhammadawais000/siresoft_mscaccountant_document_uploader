@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import datetime as dt
 import re
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal
 from itertools import combinations
@@ -385,15 +385,8 @@ def read_summary(pages: Sequence[str], row_lines: set[str] | None = None) -> dic
                 if key in ("total_debits", "total_credits") and len(pairs) == 1 and count:
                     found[key.replace("total_", "count_")] = int(count[1])
     general = card.read_summary(pages)
-    if general.get("card_last4"):
-        found["account_last4"] = general["card_last4"]
-    for page in pages:
-        if match := _ACCOUNT.search(page):
-            found["account_last4"] = re.sub(r"\D", "", match[1])[-4:]
-            break
-    else:
-        if number := _account_in_table(pages):
-            found["account_last4"] = number[-4:]
+    if account := _account_last4(pages, general.get("card_last4")):
+        found["account_last4"] = account
     if general.get("period_start"):
         found["period_start"], found["period_end"] = general["period_start"], general["period_end"]
     else:
@@ -408,6 +401,113 @@ def read_summary(pages: Sequence[str], row_lines: set[str] | None = None) -> dic
                     found["period_start"] = f"{match[1]}, 20{match[2]}"
                     found["period_end"] = f"{match[3]}, 20{match[4]}"
     return found
+
+
+def _account_last4(pages: Sequence[str], labelled: str | None = None) -> str | None:
+    """The end of the account number printed after, or under, its label. ``labelled`` is
+    the number the card statement reader found, used when nothing better is."""
+    if number := _account_over_two_lines(pages):
+        return number[-4:]
+    for page in pages:
+        if match := _ACCOUNT.search(_ISO_DATE.sub(" ", page)):
+            return re.sub(r"\D", "", match[1])[-4:]
+    number = _account_in_table(pages) or _long_account_in_table(pages)
+    return number[-4:] if number else labelled
+
+
+_ACCOUNT_LABEL = re.compile(r"account\s*(?:number|no\.?|#)", re.I)
+_ISO_DATE = re.compile(r"(?<![\d-])(?:19|20)\d{2}-[01]\d-[0-3]\d(?![\d-])")
+_PHONE = re.compile(r"(?:1-)?\d{3}-\d{3}-\d{4}")
+_CUT_NUMBER = re.compile(r"(?<![\d/-])(\d{2,6}(?:-\d{2,6})*)-\s*$")
+_LONG_NUMBER = re.compile(r"(?<![\d/-])\d{2,6}(?:-\d{1,7}){2,}(?![\d/-])")
+_REST_OF_NUMBER = re.compile(r"(?<![\d/-])\d{2,7}(?:-\d{1,7})+(?![\d/-])|^\s*\d{4,12}\s*$")
+
+
+def _near_account_label(pages: Sequence[str]) -> Iterator[list[str]]:
+    """What follows each "Account number" label: the rest of its line and the next four,
+    without dates, up to the transaction list."""
+    for page in pages:
+        lines = page.splitlines()
+        for index, line in enumerate(lines):
+            if (label := _ACCOUNT_LABEL.search(line)) is None:
+                continue
+            block = [line[label.end() :]]
+            for below in lines[index + 1 : index + 5]:
+                if _is_header(below):
+                    break
+                block.append(below)
+            yield [_ISO_DATE.sub(" ", text) for text in block]
+
+
+def _account_over_two_lines(pages: Sequence[str]) -> str | None:
+    """A number cut at a dash by a narrow box: "00005-" and, below it, "123-456-7"."""
+    for block in _near_account_label(pages):
+        for index, line in enumerate(block):
+            if (start := _CUT_NUMBER.search(line)) is None:
+                continue
+            for below in block[index + 1 : index + 3]:
+                rest = _REST_OF_NUMBER.search(below)
+                if rest and not _PHONE.fullmatch(rest[0]):
+                    return re.sub(r"\D", "", start[1] + rest[0])
+    return None
+
+
+def _long_account_in_table(pages: Sequence[str]) -> str | None:
+    """A number with two dashes or more under its label ("00005-123-456-7")."""
+    for block in _near_account_label(pages):
+        for line in block:
+            for match in _LONG_NUMBER.finditer(line):
+                digits = re.sub(r"\D", "", match[0])
+                if len(digits) >= 7 and not _PHONE.fullmatch(match[0]):
+                    return digits
+    return None
+
+
+_COUNT_LABELS = {
+    "count_debits": r"(?:withdrawals?|debits?|cheques?|checks?)",
+    "count_credits": r"(?:deposits?|credits?)",
+}
+
+
+def _count_printed(count: int, label: str, text: str) -> bool:
+    """Whether a line prints ``count`` as the number of withdrawals or deposits:
+    "Total deposits & credits (4)", "Number of withdrawals: 13", "13 debits",
+    "Deposits 4 1,442.61". A day, an amount or a cheque number is not one."""
+    number = rf"(?<![\d,./-]){count}(?![\d/-]|[.,]\d)"
+    word = rf"\b{label}\b"
+    forms = (
+        rf"{word}.*\(\s*{count}\s*\)",
+        rf"\b(?:total|number|no\.|count)\b.*{word}.*{number}",
+        rf"^\W*{number}\s+(?:total\s+)?{word}",
+        rf"{word}\W+{number}\s+[-+]?\s*\$?\s*[\d,]+\.\d{{2}}",
+    )
+    return any(re.search(form, line, re.I) for line in text.splitlines() for form in forms)
+
+
+def check_model_summary(summary: Mapping[str, Any], pages: Sequence[str]) -> dict[str, Any]:
+    """The model's summary without what the page's own text does not bear out.
+
+    Seen on the server: an account number that is not on the statement, and numbers of
+    withdrawals and deposits on a statement that prints none. A count is kept only when
+    the text prints it. The account number next to its label wins over the model's; a
+    number found nowhere in the text is left blank. Without any text the account number
+    cannot be checked and stays.
+    """
+    checked = dict(summary)
+    text = "\n".join(pages)
+    for key, label in _COUNT_LABELS.items():
+        count = checked.get(key)
+        if count is not None and not _count_printed(count, label, text):
+            del checked[key]
+    if text.strip() and (digits := card.last4(checked.get("account_last4"))):
+        labelled = card.last4(_account_last4(pages))
+        # The four digits at the end of a printed number, dashes or spaces between them.
+        ending = "[ -]?".join(digits) + r"(?!-?\d|[.,]\d)"
+        if labelled:
+            checked["account_last4"] = labelled
+        elif not re.search(ending, text):
+            del checked["account_last4"]
+    return checked
 
 
 _ACCOUNT_HEADING = re.compile(r"account\s*(?:number|no\.?|#)(?!\s*:?\s*#?\d)", re.I)

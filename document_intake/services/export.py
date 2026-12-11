@@ -460,6 +460,7 @@ _STATEMENT_LINE_COLUMNS = [
     ("Transaction no.", "transaction_number"),
     ("Card", "card_last4"),
 ]
+_BANK_HEADERS = {"debit": "Withdrawal", "credit": "Deposit"}
 _ITEM_LINE_COLUMNS = [
     ("Line", "line_no"),
     ("Page", "page"),
@@ -482,7 +483,7 @@ def workbook_sheets(document: Document, result: ExtractionResult) -> list[tuple[
         ["Type", dict(DocType.choices).get(document.effective_doc_type, "")],
         ["Status", document.get_status_display()],
         ["Review status", review_status(document)],
-        ["Company", document.company_name],
+        ["Company", document.company_name or "Not provided"],
         ["Extraction version", result.version],
     ]
     if document.split_from_id:
@@ -491,6 +492,10 @@ def workbook_sheets(document: Document, result: ExtractionResult) -> list[tuple[
 
     lines = _lines(result)
     columns = _STATEMENT_LINE_COLUMNS if statement else _ITEM_LINE_COLUMNS
+    if document.effective_doc_type == DocType.BANK_STATEMENT:
+        # Not "Debit" and "Credit": the Journal sheet uses those from the company's side,
+        # where they are the other way round from the bank's.
+        columns = [(_BANK_HEADERS.get(attr, header), attr) for header, attr in columns]
     kept = [
         (header, attr)
         for header, attr in columns
