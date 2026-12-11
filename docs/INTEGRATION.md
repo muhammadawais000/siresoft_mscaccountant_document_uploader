@@ -144,7 +144,8 @@ permission classes) see and use them.
 
 - **Excel** sheets: *Transactions* (statements) or *Line items* (receipts and invoices)
   first, so the file opens on them; then *Summary* (document and every field), *Journal*
-  (the common records), *Issues*. Amounts
+  (the common records), *Issues*. A bank statement's *Transactions* columns are
+  *Withdrawal* and *Deposit*; *Debit* and *Credit* in *Journal* are the company's books. Amounts
   are numbers, dates are dates; no formulas are written. Changes no status.
 - **JSON** (`"schema": "msc-intake-export/1"`): `document` (id, filename, document_type,
   status, `review_status` "approved" or "pending", company_name, owner_reference,

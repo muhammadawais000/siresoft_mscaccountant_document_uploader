@@ -56,9 +56,10 @@ BANK_PAGE_TASK = (
     "- Not transactions: totals (TOTAL AMOUNT - DEBITS, Closing totals, number of items), "
     "column headers, service charge breakdowns, cheque images, messages and notes.\n"
     "- summary: what this page prints: institution, account_holder (the name in the address "
-    "block), last 4 digits of the account, currency, "
+    "block), last 4 digits of the account number (its end; it can go over two lines), currency, "
     "period_start and period_end as YYYY-MM-DD, opening_balance, closing_balance, "
-    "total_debits and total_credits (with their counts) as printed. null when not printed."
+    "total_debits and total_credits as printed, debit_count and credit_count "
+    "only if the page prints how many there are. null when not printed."
 )
 
 
